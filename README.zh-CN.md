@@ -6,21 +6,18 @@
 
 ## 快速开始
 
-最低支持 **DuckDB 2.0.0**。请按下文说明从源码构建扩展。在生成的 `tencentcloud.duckdb_extension` 所在目录启动与构建版本匹配的 `duckdb -unsigned`。
-
-下方示例按文件路径加载本地构建的扩展。待[社区收录申请](https://github.com/duckdb/community-extensions/pull/3892)合并、对应 DuckDB 版本和平台的包上线后，即可在常规 DuckDB 会话中用以下两条语句替换 `LOAD './tencentcloud.duckdb_extension';`：
+最低支持 **DuckDB 2.0.0**。扩展已被 [DuckDB 社区扩展仓库](https://github.com/duckdb/community-extensions/pull/3892)收录。使用已有社区构建包的 DuckDB 版本和平台时，在普通 DuckDB 会话中安装一次：
 
 ```sql
 INSTALL tencentcloud FROM community;
-LOAD tencentcloud;
 ```
 
-按下节说明配置凭证来源，并在创建 Secret 时填写所在地域。读写对象时，将路径中的 `<bucket-name-appid>` 替换为存储桶全名（含 APPID）。
+之后每次会话可直接按名称加载。按下节说明配置凭证来源，并在创建 Secret 时填写所在地域。读写对象时，将路径中的 `<bucket-name-appid>` 替换为存储桶全名（含 APPID）。如果当前 DuckDB 版本或平台尚无社区构建包，请参见[从源码构建](#从源码构建)。
 
 ```sql
 INSTALL httpfs;
 LOAD httpfs;
-LOAD './tencentcloud.duckdb_extension';
+LOAD tencentcloud;
 
 CREATE SECRET cos_data (
     TYPE cos, PROVIDER credential_chain,

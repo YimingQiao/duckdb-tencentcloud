@@ -6,21 +6,18 @@ The `tencentcloud` extension authenticates DuckDB access to Tencent Cloud Object
 
 ## Quick start
 
-Minimum supported DuckDB version: **2.0.0**. Build the extension from source as described below. Start the matching `duckdb -unsigned` CLI in the directory containing `tencentcloud.duckdb_extension`.
-
-The example below loads the locally built extension by file path. Once the [community submission](https://github.com/duckdb/community-extensions/pull/3892) is merged and a package is available for your DuckDB version and platform, run the following in a standard DuckDB session in place of `LOAD './tencentcloud.duckdb_extension';`:
+Minimum supported DuckDB version: **2.0.0**. The extension is available through the [DuckDB Community Extensions repository](https://github.com/duckdb/community-extensions/pull/3892). In a standard DuckDB session, install it once for a version and platform with a published community build:
 
 ```sql
 INSTALL tencentcloud FROM community;
-LOAD tencentcloud;
 ```
 
-Configure credentials using one of the sources below. Set your region when creating the secret. In each object path, replace `<bucket-name-appid>` with the full COS bucket name, including its APPID.
+Then load it by name in each session. Configure credentials using one of the sources below. Set your region when creating the secret. In each object path, replace `<bucket-name-appid>` with the full COS bucket name, including its APPID. If a community build is not yet available for your DuckDB version and platform, see [Build from source](#build-from-source).
 
 ```sql
 INSTALL httpfs;
 LOAD httpfs;
-LOAD './tencentcloud.duckdb_extension';
+LOAD tencentcloud;
 
 CREATE SECRET cos_data (
     TYPE cos, PROVIDER credential_chain,
