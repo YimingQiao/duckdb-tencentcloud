@@ -1,0 +1,115 @@
+name: Extension tests
+on:
+  pull_request:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  credentials:
+    defaults:
+      run:
+        shell: bash
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2022]
+        duckdb: [v2.0.0, v2.0.1]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Select DuckDB release
+        run: |
+          git -C duckdb fetch --depth=1 origin tag ${{ matrix.duckdb }}
+          git -C duckdb checkout --detach ${{ matrix.duckdb }}
+      - name: Install the matching DuckDB CLI
+        env:
+          TAG: ${{ matrix.duckdb }}
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/duckdb-cli"
+          if [[ "$RUNNER_OS" == Windows ]]; then dest=$(cygpath -u "$dest"); fi
+          mkdir -p "$dest"
+          url="https://github.com/duckdb/duckdb/releases/download/$TAG"
+          case "$(uname -s)-$(uname -m)" in
+            Darwin-arm64) platform=osx-arm64 ;;
+            Linux-x86_64) platform=linux-amd64 ;;
+            MINGW*-x86_64) platform=windows-amd64 ;;
+            Linux-aarch64) platform=linux-arm64 ;;
+          esac
+          curl -fsSL "$url/duckdb-cli-$platform.tar.gz" | tar xz -C "$dest"
+          "$dest/duckdb" -c "INSTALL httpfs FROM 'https://extensions.duckdb.org';"
+          if [[ "$RUNNER_OS" == Windows ]]; then dest=$(cygpath -w "$dest"); fi
+          echo "$dest" >> "$GITHUB_PATH"
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y libcurl4-openssl-dev ninja-build
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Build and test the credential provider
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            export TENCENTCLOUD_RELEASE_VERSION="$GITHUB_REF_NAME"
+          fi
+          scripts/build_for_cli.sh ${{ matrix.duckdb }}
+          python test/python/test_credentials.py build/cli/extension/tencentcloud/tencentcloud.duckdb_extension
+      - name: Test CVM and TKE credentials offline
+        if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          sudo env HOME="$HOME" DUCKDB_CLI="$(command -v duckdb)" unshare --mount --net --propagation private bash -eu <<'SH'
+          ip link set lo up
+          hosts=$(mktemp)
+          trap 'umount /etc/hosts; rm -f "$hosts"' EXIT
+          echo '127.0.0.1 localhost metadata.tencentyun.com sts.tencentcloudapi.com' > "$hosts"
+          mount --bind "$hosts" /etc/hosts
+          python3 test/python/test_default_role.py build/cli/extension/tencentcloud/tencentcloud.duckdb_extension
+          fixture=$(mktemp -d)
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=sts.tencentcloudapi.com' \
+            -addext 'subjectAltName=DNS:sts.tencentcloudapi.com' -keyout "$fixture/key" -out "$fixture/cert" 2>/dev/null
+          mount --bind "$fixture/cert" /etc/ssl/certs/ca-certificates.crt
+          NO_PROXY='*' python3 test/python/test_tke_oidc.py build/cli/extension/tencentcloud/tencentcloud.duckdb_extension "$fixture/cert" "$fixture/key"
+          umount /etc/ssl/certs/ca-certificates.crt
+          rm -r "$fixture"
+          SH
+      - name: Test STS credential refresh offline
+        if: matrix.runner == 'ubuntu-24.04'
+        run: sudo env HOME="$HOME" DUCKDB_CLI="$(command -v duckdb)" scripts/test_sts_refresh.sh build/cli/extension/tencentcloud/tencentcloud.duckdb_extension
+      - name: Package the tested extension
+        run: |
+          platform=$(duckdb -csv -noheader -c "PRAGMA platform" | tr -d '\r')
+          mkdir -p dist
+          tar -czf "dist/tencentcloud-duckdb-${{ matrix.duckdb }}-$platform.tar.gz" \
+            LICENSE -C build/cli/extension/tencentcloud tencentcloud.duckdb_extension
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extension-${{ matrix.duckdb }}-${{ matrix.runner }}
+          path: dist/*.tar.gz
+      - name: Exercise signed S3 writes, reads and credential refresh
+        if: matrix.runner == 'ubuntu-24.04'
+        run: scripts/test_s3_compatibility.sh build/cli/extension/tencentcloud/tencentcloud.duckdb_extension
+
+  release:
+    needs: credentials
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: extension-*
+          path: dist
+          merge-multiple: true
+      - name: Publish the tested builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --generate-notes --title "Tencent Cloud extension $GITHUB_REF_NAME" *.tar.gz SHA256SUMS

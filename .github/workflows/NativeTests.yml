@@ -1,0 +1,25 @@
+name: Native extension tests
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build DuckDB and the extension
+        run: GEN=ninja make
+      - name: Run SQLLogicTest and CVM metadata tests
+        run: |
+          make test
+          cmake --build build/release --target tencentcloud_metadata_test
+          build/release/extension/tencentcloud/tencentcloud_metadata_test

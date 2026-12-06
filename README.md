@@ -1,0 +1,74 @@
+# DuckDB Tencent Cloud Extension
+
+[简体中文](README.zh-CN.md)
+
+The `tencentcloud` extension authenticates DuckDB access to Tencent Cloud Object Storage (COS). With `httpfs`, DuckDB can read and write COS objects using `cos://` paths.
+
+## Quick start
+
+Minimum supported DuckDB version: **2.0.0**. Build the extension from source as described below. Start the matching `duckdb -unsigned` CLI in the directory containing `tencentcloud.duckdb_extension`.
+
+The example below loads the locally built extension by file path. Once the [community submission](https://github.com/duckdb/community-extensions/pull/3892) is merged and a package is available for your DuckDB version and platform, run the following in a standard DuckDB session in place of `LOAD './tencentcloud.duckdb_extension';`:
+
+```sql
+INSTALL tencentcloud FROM community;
+LOAD tencentcloud;
+```
+
+Configure credentials using one of the sources below. Set your region when creating the secret. In each object path, replace `<bucket-name-appid>` with the full COS bucket name, including its APPID.
+
+```sql
+INSTALL httpfs;
+LOAD httpfs;
+LOAD './tencentcloud.duckdb_extension';
+
+CREATE SECRET cos_data (
+    TYPE cos, PROVIDER credential_chain,
+    REGION 'ap-guangzhou'
+);
+
+SELECT count(*) FROM 'cos://<bucket-name-appid>/events/*.parquet';
+```
+
+To write a Parquet file:
+
+```sql
+COPY (SELECT 42 AS id) TO 'cos://<bucket-name-appid>/output/sample.parquet' (FORMAT PARQUET);
+```
+
+## Authentication
+
+By default the provider checks these sources in order:
+
+1. **Environment** — `TENCENTCLOUD_SECRET_ID` and `TENCENTCLOUD_SECRET_KEY`. For temporary credentials, also set `TENCENTCLOUD_TOKEN`.
+2. **tccli profile** — reads the profile named by `TCCLI_PROFILE`, or `default`, from `~/.tccli/`. Add `PROFILE 'dev'` to `CREATE SECRET` to select a profile explicitly.
+3. **TKE workload identity** — associate the ServiceAccount with a trusted CAM role. The provider exchanges its projected OIDC token for temporary credentials through STS.
+4. **CVM instance role** — retrieves temporary credentials from the instance metadata service.
+
+Set `CHAIN` to `'env'`, `'profile'`, `'tke_oidc'`, or `'cvm_role'` to select a single source. TKE requires `TKE_REGION`, `TKE_PROVIDER_ID`, `TKE_ROLE_ARN`, and `TKE_WEB_IDENTITY_TOKEN_FILE`. See the [TKE Pod identity guide](https://www.tencentcloud.com/document/product/457/85231) for cluster setup.
+
+For clusters with private network access only, set `TENCENTCLOUD_STS_ENDPOINT=sts.internal.tencentcloudapi.com`.
+
+The `config` provider accepts explicit credentials. Use `CHAIN 'sts'` with `ASSUME_ROLE_ARN` to assume a CAM role, or specify an ordered chain such as `CHAIN 'env;profile;cvm_role'`.
+
+The `v2.0` branch maintains DuckDB 2.0.x compatibility. Each supported patch version has its own binary.
+
+## Build from source
+
+Supported platforms are Linux (x86_64 and ARM64), macOS (ARM64), and Windows (x64, MSVC).
+
+On Linux and macOS, install CMake, Ninja, a C++ toolchain, libcurl, OpenSSL, and Python 3.10 or later. From the repository root, run:
+
+```sh
+git submodule update --init --recursive
+GEN=ninja make
+make test
+```
+
+On Windows, start Git Bash from an x64 Visual Studio Developer Command Prompt with CMake, Ninja, and Python available. Set `VCPKG_INSTALLATION_ROOT` to a bootstrapped vcpkg checkout. From the repository root, build for the DuckDB version you use:
+
+```sh
+git submodule update --init --recursive
+git -C duckdb checkout v2.0.1
+scripts/build_for_cli.sh v2.0.1
+```
