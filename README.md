@@ -6,13 +6,13 @@ The `tencentcloud` extension authenticates DuckDB access to Tencent Cloud Object
 
 ## Quick start
 
-Minimum supported DuckDB version: **2.0.0**. The extension is available through the [DuckDB Community Extensions repository](https://github.com/duckdb/community-extensions/pull/3892). In a standard DuckDB session, install it once for a version and platform with a published community build:
+Minimum supported DuckDB version: **2.0.0**. The extension is available through the [DuckDB Community Extensions repository](https://github.com/duckdb/community-extensions/pull/3892). In a standard DuckDB session, install it once:
 
 ```sql
 INSTALL tencentcloud FROM community;
 ```
 
-Then load it by name in each session. Configure credentials using one of the sources below. Set your region when creating the secret. In each object path, replace `<bucket-name-appid>` with the full COS bucket name, including its APPID. If a community build is not yet available for your DuckDB version and platform, see [Build from source](#build-from-source).
+Then load it by name in each session. This was verified with DuckDB 2.0.1 on macOS ARM64. Configure credentials using one of the sources below. Set your region when creating the secret. In each object path, replace `<bucket-name-appid>` with the full COS bucket name, including its APPID.
 
 ```sql
 INSTALL httpfs;
