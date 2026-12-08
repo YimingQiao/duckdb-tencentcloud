@@ -154,6 +154,7 @@ static vector<string> ResolveScopes(const CreateSecretInput &input) {
 		auto bucket = ValidateLabel(GetOption(input, "bucket", ""), "bucket") + "/";
 		auto prefix = "s3://" + bucket;
 		auto cos_prefix = "cos://" + bucket;
+		auto cosn_prefix = "cosn://" + bucket;
 		if (scopes.empty()) {
 			if (input.type != "cos") {
 				scopes.push_back(prefix);
@@ -161,8 +162,9 @@ static vector<string> ResolveScopes(const CreateSecretInput &input) {
 			scopes.push_back(cos_prefix);
 		}
 		for (auto &scope : scopes) {
-			if (scope.compare(0, prefix.size(), prefix) != 0 && scope.compare(0, cos_prefix.size(), cos_prefix) != 0) {
-				throw InvalidInputException("SCOPE must begin with s3://<BUCKET>/ or cos://<BUCKET>/");
+			if (scope.compare(0, prefix.size(), prefix) != 0 && scope.compare(0, cos_prefix.size(), cos_prefix) != 0 &&
+			    scope.compare(0, cosn_prefix.size(), cosn_prefix) != 0) {
+				throw InvalidInputException("SCOPE must begin with s3://<BUCKET>/, cos://<BUCKET>/ or cosn://<BUCKET>/");
 			}
 		}
 	} else if (scopes.empty()) {
@@ -174,8 +176,9 @@ static vector<string> ResolveScopes(const CreateSecretInput &input) {
 	}
 	if (input.type == "cos") {
 		for (const auto &scope : scopes) {
-			if (!StringUtil::StartsWith(scope, "cos://") && !StringUtil::StartsWith(scope, "s3://")) {
-				throw InvalidInputException("COS SCOPE must begin with cos:// or s3://");
+			if (!StringUtil::StartsWith(scope, "cos://") && !StringUtil::StartsWith(scope, "cosn://") &&
+			    !StringUtil::StartsWith(scope, "s3://")) {
+				throw InvalidInputException("COS SCOPE must begin with cos://, cosn:// or s3://");
 			}
 		}
 	}

@@ -6,7 +6,7 @@
 
 ## 快速开始
 
-最低支持 **DuckDB 2.0.0**。扩展已被 [DuckDB 社区扩展仓库](https://github.com/duckdb/community-extensions/pull/3892)收录。在普通 DuckDB 会话中安装一次：
+**DuckDB 2.0.0 及以上**支持 `cos://` 路径，**DuckDB 1.5.5 和 1.5.6** 可通过显式限定范围的 `s3://` 路径访问 COS（见下文）。扩展已被 [DuckDB 社区扩展仓库](https://github.com/duckdb/community-extensions/pull/3892)收录。在普通 DuckDB 会话中安装一次：
 
 ```sql
 INSTALL tencentcloud FROM community;
@@ -32,6 +32,23 @@ SELECT count(*) FROM 'cos://<bucket-name-appid>/events/*.parquet';
 ```sql
 COPY (SELECT 42 AS id) TO 'cos://<bucket-name-appid>/output/sample.parquet' (FORMAT PARQUET);
 ```
+
+### DuckDB 1.5.x（Variegata）
+
+1.5.x 的 `httpfs` 不支持自定义 URL 协议别名。读写 COS 时请使用 `s3://`，并显式设置存储桶范围，避免将腾讯云凭证用于无关的 S3 存储桶：
+
+```sql
+CREATE SECRET cos_data (
+    TYPE cos, PROVIDER credential_chain,
+    REGION 'ap-guangzhou',
+    SCOPE 's3://<bucket-name-appid>/'
+);
+SELECT count(*) FROM 's3://<bucket-name-appid>/events/*.parquet';
+```
+
+请通过[兼容性矩阵](https://duckdb.org/community_extensions/extensions/tencentcloud)确认社区扩展发布包的可用性；旧版本可能需要从对应版本的源码构建。
+
+DuckDB 2.0 也为旧 Catalog 元数据注册 `cosn://` 别名。使用时需显式设置对应的 `cosn://<bucket-name-appid>/` Secret 范围；普通的 `cos://` Secret 不会自动匹配它。
 
 ## 身份认证
 

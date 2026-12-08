@@ -6,7 +6,7 @@ The `tencentcloud` extension authenticates DuckDB access to Tencent Cloud Object
 
 ## Quick start
 
-Minimum supported DuckDB version: **2.0.0**. The extension is available through the [DuckDB Community Extensions repository](https://github.com/duckdb/community-extensions/pull/3892). In a standard DuckDB session, install it once:
+DuckDB **2.0.0 and later** support `cos://` paths. DuckDB **1.5.5 and 1.5.6** can access COS with explicit `s3://` scopes (see below). The extension is available through the [DuckDB Community Extensions repository](https://github.com/duckdb/community-extensions/pull/3892). In a standard DuckDB session, install it once:
 
 ```sql
 INSTALL tencentcloud FROM community;
@@ -32,6 +32,23 @@ To write a Parquet file:
 ```sql
 COPY (SELECT 42 AS id) TO 'cos://<bucket-name-appid>/output/sample.parquet' (FORMAT PARQUET);
 ```
+
+### DuckDB 1.5.x (Variegata)
+
+The 1.5.x `httpfs` does not support custom URL scheme aliases. For COS reads and writes, use `s3://` and an explicit scope so the Tencent credentials are not used for unrelated S3 buckets:
+
+```sql
+CREATE SECRET cos_data (
+    TYPE cos, PROVIDER credential_chain,
+    REGION 'ap-guangzhou',
+    SCOPE 's3://<bucket-name-appid>/'
+);
+SELECT count(*) FROM 's3://<bucket-name-appid>/events/*.parquet';
+```
+
+Check the [compatibility matrix](https://duckdb.org/community_extensions/extensions/tencentcloud) for published community packages. Older DuckDB releases may require a version-matched source build.
+
+DuckDB 2.0 also registers `cosn://` for older catalog metadata. To use that alias, explicitly include the matching `cosn://<bucket-name-appid>/` in the secret scope; ordinary `cos://` secrets do not match it automatically.
 
 ## Authentication
 

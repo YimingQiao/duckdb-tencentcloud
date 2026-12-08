@@ -51,6 +51,30 @@ class TencentSecretTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[-1], "manual")
 
+    def test_legacy_cosn_scope_is_explicit_and_bucket_scoped(self):
+        for provider, options, env in (
+            ("config", ", KEY_ID 'fixture-id', SECRET 'fixture-key', SESSION_TOKEN 'fixture-token'", {}),
+            ("credential_chain", ", CHAIN 'env'", CREDENTIALS),
+        ):
+            result = execute(
+                f"CREATE SECRET legacy (TYPE cos, PROVIDER {provider}, REGION 'ap-guangzhou', "
+                f"BUCKET 'demo-1250000000', SCOPE ['s3://demo-1250000000/table/', "
+                f"'cos://demo-1250000000/table/', 'cosn://demo-1250000000/table/']{options}); "
+                "SELECT count(*) FROM which_secret('cosn://demo-1250000000/table/data','s3') WHERE name='legacy'; "
+                "SELECT count(*) FROM which_secret('cosn://demo-1250000000/sibling/data','s3') WHERE name='legacy'; "
+                "SELECT count(*) FROM which_secret('cosn://other/table/data','s3') WHERE name='legacy';", env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines()[-3:], ["1", "0", "0"])
+        result = execute("CREATE SECRET invalid (TYPE cos, REGION 'ap-guangzhou', "
+                         "BUCKET 'demo-1250000000', SCOPE 'cosn://other/data/');", {})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SCOPE must begin", result.stderr)
+        result = execute("CREATE SECRET default_cos (TYPE cos, REGION 'ap-guangzhou'); "
+                         "SELECT count(*) FROM which_secret('cosn://demo-1250000000/data','s3') "
+                         "WHERE name='default_cos';", {})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1], "0")
+
     def test_cos_invalid_options(self):
         for options, error in [
             ("PROVIDER config, REGION 'ap-guangzhou', KEY_ID 'fixture-id'", "Set both"),
@@ -173,6 +197,19 @@ class TencentSecretTests(unittest.TestCase):
     def test_cos_alias(self):
         cli = os.environ.get("DUCKDB_CLI", "duckdb")
         ext = str(EXTENSION).replace("'", "''")
+        version = subprocess.check_output([cli, "-csv", "-noheader", "-c", "SELECT version();"], text=True).strip()
+        if version.startswith("v1.5."):
+            # Variegata httpfs has no custom URL alias setting. Test the explicit
+            # S3-compatible COS scope instead of claiming cos:// support.
+            result = execute(
+                "CREATE SECRET legacy (TYPE cos, PROVIDER credential_chain, CHAIN 'env', "
+                "REGION 'ap-guangzhou', SCOPE 's3://demo-1250000000/'); "
+                "SELECT name FROM which_secret('s3://demo-1250000000/data', 's3'); "
+                "SELECT count(*) FROM which_secret('s3://other/data', 's3') WHERE name='legacy'; "
+                "SELECT count(*) FROM duckdb_settings() WHERE name='s3_url_scheme_aliases';", CREDENTIALS)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines()[-3:], ["legacy", "0", "0"])
+            return
         for setup in ("LOAD httpfs; SET GLOBAL s3_url_scheme_aliases=['other']; " + f"LOAD '{ext}';",
                       f"LOAD '{ext}'; LOAD httpfs;"):
             result = subprocess.run([cli, "-unsigned", "-csv", "-noheader", "-c", setup +
@@ -184,6 +221,7 @@ class TencentSecretTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             aliases, match, outside = result.stdout.splitlines()[-3:]
             self.assertIn("cos", aliases)
+            self.assertIn("cosn", aliases)
             if "other" in setup:
                 self.assertIn("other", aliases)
             self.assertEqual((match, outside), ("cos_test", "0"))
