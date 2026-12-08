@@ -1,5 +1,6 @@
 #include "tencentcloud_credentials.hpp"
 #include "tencentcloud_sts.hpp"
+#include "tencentcloud_tls.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -7,7 +8,7 @@
 #include <curl/curl.h>
 #include <ctime>
 #ifdef _WIN32
-#include <filesystem>
+#include "duckdb/common/windows_util.hpp"
 #endif
 #include <limits>
 #include <memory>
@@ -96,9 +97,12 @@ static string ReadProfileFile(ClientContext &context, const string &profile, con
 		// DuckDB's optional open handles a missing file, but Windows reports
 		// a missing parent directory with a different error code.
 		if (allow_missing && !FileSystem::IsRemoteFile(path)) {
-			std::error_code error;
-			if (!std::filesystem::exists(std::filesystem::u8path(directory), error) && !error) {
-				return {};
+			const auto unicode_path = WindowsUtil::UTF8ToUnicode(directory.c_str());
+			if (GetFileAttributesW(unicode_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+				const auto error = GetLastError();
+				if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+					return {};
+				}
 			}
 		}
 #endif
@@ -224,6 +228,7 @@ static string ExchangeProjectedToken(const string &region, const string &provide
 	const char *url = endpoint == "sts.internal.tencentcloudapi.com" ? "https://sts.internal.tencentcloudapi.com/"
 	                                                               : "https://sts.tencentcloudapi.com/";
 	curl_easy_setopt(curl.get(), CURLOPT_URL, url);
+	ConfigureTencentTLS(curl.get());
 	curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get());
 	curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, payload.get());
 	curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
