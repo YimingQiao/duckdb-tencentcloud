@@ -1,8 +1,8 @@
 PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 EXT_NAME := tencentcloud
 EXT_CONFIG := $(PROJ_DIR)extension_config.cmake
-# The pinned DuckDB 2.x release requires an explicit version for its binary ABI footer.
-OVERRIDE_GIT_DESCRIBE ?= v2.0.1
+# Match the ABI footer to the selected DuckDB release (including LTS).
+OVERRIDE_GIT_DESCRIBE ?= $(or $(filter v%,$(DUCKDB_VERSION)),$(shell git -C "$(PROJ_DIR)duckdb" describe --tags --exact-match HEAD 2>/dev/null))
 DEFAULT_TEST_EXTENSION_DEPS := httpfs
 T ?= "test/sql/*"
 
