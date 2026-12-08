@@ -48,6 +48,8 @@ SELECT count(*) FROM 's3://<bucket-name-appid>/events/*.parquet';
 
 Check the [compatibility matrix](https://duckdb.org/community_extensions/extensions/tencentcloud) for published community packages. Older DuckDB releases may require a version-matched source build.
 
+DuckDB 2.0 also registers `cosn://` for older catalog metadata. To use that alias, explicitly include the matching `cosn://<bucket-name-appid>/` in the secret scope; ordinary `cos://` secrets do not match it automatically.
+
 ## Authentication
 
 By default the provider checks these sources in order:

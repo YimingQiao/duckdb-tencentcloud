@@ -48,6 +48,8 @@ SELECT count(*) FROM 's3://<bucket-name-appid>/events/*.parquet';
 
 请通过[兼容性矩阵](https://duckdb.org/community_extensions/extensions/tencentcloud)确认社区扩展发布包的可用性；旧版本可能需要从对应版本的源码构建。
 
+DuckDB 2.0 也为旧 Catalog 元数据注册 `cosn://` 别名。使用时需显式设置对应的 `cosn://<bucket-name-appid>/` Secret 范围；普通的 `cos://` Secret 不会自动匹配它。
+
 ## 身份认证
 
 扩展默认按以下顺序查找凭证：

@@ -12,13 +12,20 @@ static void RegisterCOSAlias(DBConfig &config) {
 		return;
 	}
 	auto aliases = ListValue::GetChildren(current);
-	for (const auto &alias : aliases) {
-		if (alias.GetValue<string>() == "cos") {
-			return;
+	bool changed = false;
+	for (const auto *scheme : {"cos", "cosn"}) {
+		bool found = false;
+		for (const auto &alias : aliases) {
+			found |= alias.GetValue<string>() == scheme;
+		}
+		if (!found) {
+			aliases.emplace_back(scheme);
+			changed = true;
 		}
 	}
-	aliases.emplace_back("cos");
-	config.SetOptionByName("s3_url_scheme_aliases", Value::LIST(LogicalType::VARCHAR, std::move(aliases)));
+	if (changed) {
+		config.SetOptionByName("s3_url_scheme_aliases", Value::LIST(LogicalType::VARCHAR, std::move(aliases)));
+	}
 }
 
 class TencentcloudLoadCallback : public ExtensionCallback {
