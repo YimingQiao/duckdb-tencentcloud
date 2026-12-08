@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<title>Tencent Cloud WebAssembly fixture</title>
+<script type="module">
+import * as duckdb from '/browser-bundle.mjs';
+
+window.runFixture = async () => {
+    const params = new URL(location.href).searchParams;
+    const tag = params.get('tag');
+    const arch = params.get('arch');
+    const old = tag.startsWith('v1.5.');
+    const threads = arch === 'wasm_threads';
+    const runtime = threads ? (old ? 'coi' : 'threads') : (old ? (arch === 'wasm_mvp' ? 'mvp' : 'eh') : 'base');
+    const dist = '/dist/';
+    const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), new Worker(`${dist}duckdb-browser-${runtime}.worker.js`));
+    await db.instantiate(`${dist}duckdb-${runtime}.wasm`, threads ? `${dist}duckdb-browser-${runtime}.pthread.worker.js` : undefined);
+    await db.open({allowUnsignedExtensions: true});
+    const connection = await db.connect();
+    const query = async sql => (await connection.query(sql)).toArray().map(row => Object.values(row.toJSON()));
+    try {
+        const version = (await query('SELECT version()'))[0][0];
+        const platform = (await query('PRAGMA platform'))[0][0];
+        await query("LOAD 'http://localhost:8000/httpfs.duckdb_extension.wasm'");
+        await query("LOAD 'http://localhost:8000/tencentcloud.duckdb_extension.wasm'");
+        await query("CREATE SECRET fixture (TYPE cos, PROVIDER config, KEY_ID 'fixture-id', SECRET 'fixture-key', SESSION_TOKEN 'fixture-token', REGION 'ap-guangzhou', SCOPE ['s3://fixture-1250000000/','cos://fixture-1250000000/','cosn://fixture-1250000000/'])");
+        const match = (await query("SELECT name FROM which_secret('s3://fixture-1250000000/data','s3')"))[0][0];
+        const sibling = Number((await query("SELECT count(*) FROM which_secret('s3://other/data','s3') WHERE name='fixture'"))[0][0]);
+        const secret = (await query("SELECT secret_string FROM duckdb_secrets() WHERE name='fixture'"))[0][0];
+        const redacted = !['fixture-id','fixture-key','fixture-token'].some(value => secret.includes(value));
+        let denied = false;
+        try {
+            await query("CREATE SECRET chain (TYPE cos, PROVIDER credential_chain, REGION 'ap-guangzhou')");
+        } catch (error) {
+            denied = error.message.includes('Automatic Tencent credential discovery is unavailable');
+        }
+        const totals = {};
+        for (const scheme of old ? ['s3'] : ['s3','cos','cosn']) {
+            totals[scheme] = Number((await query(`SELECT sum(n) FROM read_csv('${scheme}://fixture-1250000000/data.csv', header=true)`))[0][0]);
+        }
+        return {version, platform, match, sibling, redacted, denied, totals};
+    } finally {
+        await connection.close();
+        await db.terminate();
+    }
+};
+</script>

@@ -1,0 +1,65 @@
+name: Browser extension tests
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: v2.0.1
+            arch: wasm_eh
+            emsdk: 6.0.9
+          - tag: v2.0.1
+            arch: wasm_threads
+            emsdk: 6.0.9
+          - tag: v1.5.6
+            arch: wasm_eh
+            emsdk: 3.1.71
+    env:
+      DUCKDB_TAG: ${{ matrix.tag }}
+      WASM_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984
+        with:
+          version: ${{ matrix.emsdk }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build the version-matched Wasm extension
+        run: |
+          git -C duckdb fetch --depth=1 origin tag "$DUCKDB_TAG"
+          git -C duckdb checkout --detach "$DUCKDB_TAG"
+          flags='-fwasm-exceptions -DWEBDB_FAST_EXCEPTIONS=1'
+          opts=()
+          if [[ "$WASM_ARCH" == wasm_threads ]]; then
+            flags+=' -DWITH_WASM_THREADS=1 -DWITH_WASM_SIMD=1 -DWITH_WASM_BULK_MEMORY=1 -pthread'
+            opts+=(-DUSE_WASM_THREADS=ON)
+          fi
+          emcmake cmake -G Ninja -S duckdb -B build/wasm \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DDUCKDB_EXTENSION_CONFIGS="$PWD/extension_config.cmake" \
+            -DWASM_LOADABLE_EXTENSIONS=ON -DBUILD_EXTENSIONS_ONLY=ON \
+            -DBUILD_SHELL=OFF -DBUILD_UNITTESTS=OFF \
+            "-DCMAKE_CXX_FLAGS=$flags" "-DDUCKDB_EXPLICIT_PLATFORM=$WASM_ARCH" \
+            "-DOVERRIDE_GIT_DESCRIBE=$DUCKDB_TAG" "${opts[@]}"
+          cmake --build build/wasm --target tencentcloud_loadable_extension -j2
+      - name: Install pinned browser test tools
+        working-directory: test/wasm
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright-core install --with-deps chromium
+      - name: Exercise HTTPS COS reads in a real browser
+        run: |
+          browser=$(cd test/wasm && node -e 'console.log(require("playwright-core").chromium.executablePath())')
+          sudo env PATH="$PATH" DUCKDB_TAG="$DUCKDB_TAG" WASM_ARCH="$WASM_ARCH" BROWSER_BIN="$browser" \
+            test/wasm/run.sh build/wasm/extension/tencentcloud/tencentcloud.duckdb_extension.wasm
