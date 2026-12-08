@@ -1,4 +1,5 @@
 #include "tencentcloud_sts.hpp"
+#include "tencentcloud_tls.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "yyjson.hpp"
@@ -247,8 +248,7 @@ string SendTencentSTSRequest(const TencentSTSRequest &request) {
 	curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT_MS, 3000L);
 	curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, 10000L);
-	curl_easy_setopt(curl.get(), CURLOPT_SSL_VERIFYPEER, 1L);
-	curl_easy_setopt(curl.get(), CURLOPT_SSL_VERIFYHOST, 2L);
+	ConfigureTencentTLS(curl.get());
 	curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 0L);
 	curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, AppendSTSResponse);
 	curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &response);
