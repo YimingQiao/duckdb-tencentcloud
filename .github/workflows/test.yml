@@ -17,8 +17,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2022]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2022, windows-11-arm]
         duckdb: [v2.0.0, v2.0.1]
+        include:
+          - runner: ubuntu-24.04
+            duckdb: v1.5.5
+          - runner: ubuntu-24.04
+            duckdb: v1.5.6
+          - runner: ubuntu-24.04-arm
+            duckdb: v1.5.6
+          - runner: macos-15
+            duckdb: v1.5.6
+          - runner: macos-15-intel
+            duckdb: v1.5.6
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,11 +49,19 @@ jobs:
           url="https://github.com/duckdb/duckdb/releases/download/$TAG"
           case "$(uname -s)-$(uname -m)" in
             Darwin-arm64) platform=osx-arm64 ;;
+            Darwin-x86_64) platform=osx-amd64 ;;
             Linux-x86_64) platform=linux-amd64 ;;
-            MINGW*-x86_64) platform=windows-amd64 ;;
             Linux-aarch64) platform=linux-arm64 ;;
+            MINGW*)
+              if [[ "$RUNNER_ARCH" == ARM64 ]]; then platform=windows-arm64; else platform=windows-amd64; fi ;;
+            *) echo "Unsupported runner architecture" >&2; exit 1 ;;
           esac
-          curl -fsSL "$url/duckdb-cli-$platform.tar.gz" | tar xz -C "$dest"
+          if [[ "$TAG" == v1.5.* ]]; then
+            curl -fsSL "$url/duckdb_cli-$platform.zip" -o "$dest/cli.zip"
+            unzip -q "$dest/cli.zip" -d "$dest"
+          else
+            curl -fsSL "$url/duckdb-cli-$platform.tar.gz" | tar xz -C "$dest"
+          fi
           "$dest/duckdb" -c "INSTALL httpfs FROM 'https://extensions.duckdb.org';"
           if [[ "$RUNNER_OS" == Windows ]]; then dest=$(cygpath -w "$dest"); fi
           echo "$dest" >> "$GITHUB_PATH"
@@ -51,6 +70,8 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y libcurl4-openssl-dev ninja-build
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
+        with:
+          arch: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
       - name: Build and test the credential provider
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then

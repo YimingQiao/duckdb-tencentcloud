@@ -173,6 +173,19 @@ class TencentSecretTests(unittest.TestCase):
     def test_cos_alias(self):
         cli = os.environ.get("DUCKDB_CLI", "duckdb")
         ext = str(EXTENSION).replace("'", "''")
+        version = subprocess.check_output([cli, "-csv", "-noheader", "-c", "SELECT version();"], text=True).strip()
+        if version.startswith("v1.5."):
+            # Variegata httpfs has no custom URL alias setting. Test the explicit
+            # S3-compatible COS scope instead of claiming cos:// support.
+            result = execute(
+                "CREATE SECRET legacy (TYPE cos, PROVIDER credential_chain, CHAIN 'env', "
+                "REGION 'ap-guangzhou', SCOPE 's3://demo-1250000000/'); "
+                "SELECT name FROM which_secret('s3://demo-1250000000/data', 's3'); "
+                "SELECT count(*) FROM which_secret('s3://other/data', 's3') WHERE name='legacy'; "
+                "SELECT count(*) FROM duckdb_settings() WHERE name='s3_url_scheme_aliases';", CREDENTIALS)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines()[-3:], ["legacy", "0", "0"])
+            return
         for setup in ("LOAD httpfs; SET GLOBAL s3_url_scheme_aliases=['other']; " + f"LOAD '{ext}';",
                       f"LOAD '{ext}'; LOAD httpfs;"):
             result = subprocess.run([cli, "-unsigned", "-csv", "-noheader", "-c", setup +
