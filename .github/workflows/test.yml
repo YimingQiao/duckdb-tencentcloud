@@ -62,8 +62,18 @@ jobs:
           else
             curl -fsSL "$url/duckdb-cli-$platform.tar.gz" | tar xz -C "$dest"
           fi
-          "$dest/duckdb" -c "INSTALL httpfs FROM 'https://extensions.duckdb.org';"
-          if [[ "$RUNNER_OS" == Windows ]]; then dest=$(cygpath -w "$dest"); fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # DuckDB 2.0's installer can fail to rename a recently written
+            # extension on the Windows hosted runner. Use the signed core
+            # package directly and verify that the ordinary CLI can load it.
+            extension_dir="$(cygpath -u "$USERPROFILE")/.duckdb/extensions/$TAG/${platform//-/_}"
+            mkdir -p "$extension_dir"
+            curl -fsSL "https://extensions.duckdb.org/$TAG/${platform//-/_}/httpfs.duckdb_extension.gz" | gzip -d > "$extension_dir/httpfs.duckdb_extension"
+            "$dest/duckdb" -c "LOAD httpfs;"
+            dest=$(cygpath -w "$dest")
+          else
+            "$dest/duckdb" -c "INSTALL httpfs FROM 'https://extensions.duckdb.org';"
+          fi
           echo "$dest" >> "$GITHUB_PATH"
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
