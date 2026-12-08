@@ -85,6 +85,8 @@ SELECT count(*) FROM 'cos://<bucket-name-appid>/events/*.parquet';
 
 存储桶须配置允许浏览器来源及相应 HTTP 请求头的 CORS 规则。浏览器不能直接使用原生环境变量、tccli 配置、实例元数据及原生 STS 请求；调用 `credential_chain` 会明确报错，不会自动切换身份。不要将长期 COS 密钥暴露在网页中。安装 Wasm 发布包前请查看社区兼容性矩阵。1.5.6 的异常处理构建使用匹配的 Emscripten 3.1.71 编译时，也可以通过显式的 `s3://` 范围读取 COS；2.0.1 构建使用 6.0.9。
 
+在 DuckDB-Wasm 1.5.6 上读取 COS 请使用 `wasm_eh`。已发布的 `wasm_threads` 版 `httpfs` 需要非共享内存，而多线程 DuckDB 使用共享内存，因此加载 `httpfs` 时就会失败。
+
 ## 从源码构建
 
 支持 Linux（x86_64、ARM64）、macOS（x86_64、ARM64）和 Windows（x64、ARM64，MSVC，DuckDB 2.0）。

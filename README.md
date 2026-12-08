@@ -94,6 +94,10 @@ matrix before installing a published Wasm package. The 1.5.6 exception-handling
 build also works with an explicit `s3://` scope when compiled using the
 matching Emscripten 3.1.71 toolchain; the 2.0.1 builds use 6.0.9.
 
+For COS reads on DuckDB-Wasm 1.5.6, use `wasm_eh`. The published
+`wasm_threads` build of `httpfs` imports unshared memory. The threaded
+DuckDB runtime uses shared memory, so loading `httpfs` fails before COS access.
+
 ## Build from source
 
 Supported platforms are Linux (x86_64 and ARM64), macOS (x86_64 and ARM64), and Windows (x64 and ARM64, MSVC, DuckDB 2.0).
