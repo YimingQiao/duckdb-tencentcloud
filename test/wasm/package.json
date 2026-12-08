@@ -1,0 +1,11 @@
+{
+  "name": "tencentcloud-wasm-test",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "@duckdb/duckdb-wasm": "1.33.1-dev128.0",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.65.2",
+    "@duckdb/duckdb-wasm-lts": "npm:@duckdb/duckdb-wasm@1.33.1-dev65.0"
+  }
+}

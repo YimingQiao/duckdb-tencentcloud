@@ -67,9 +67,27 @@ DuckDB 2.0 也为旧 Catalog 元数据注册 `cosn://` 别名。使用时需显�
 
 DuckDB 2.0.x 的修复在 `v2.0` 分支维护，每个 DuckDB 补丁版本单独构建发布包。
 
+## 浏览器 WebAssembly
+
+DuckDB-Wasm 2.0.1（异常处理及多线程构建）中的 `config` provider 可通过浏览器 HTTPFS 读取已认证的 COS 对象。请使用权限最小的临时凭证及明确的存储桶范围：
+
+```sql
+LOAD httpfs;
+LOAD tencentcloud;
+CREATE SECRET browser_cos (
+    TYPE cos, PROVIDER config,
+    REGION 'ap-guangzhou', KEY_ID '<temporary-id>',
+    SECRET '<temporary-key>', SESSION_TOKEN '<temporary-token>',
+    SCOPE 'cos://<bucket-name-appid>/'
+);
+SELECT count(*) FROM 'cos://<bucket-name-appid>/events/*.parquet';
+```
+
+存储桶须配置允许浏览器来源及相应 HTTP 请求头的 CORS 规则。浏览器不能直接使用原生环境变量、tccli 配置、实例元数据及原生 STS 请求；调用 `credential_chain` 会明确报错，不会自动切换身份。不要将长期 COS 密钥暴露在网页中。安装 Wasm 发布包前请查看社区兼容性矩阵。1.5.6 的异常处理构建使用匹配的 Emscripten 3.1.71 编译时，也可以通过显式的 `s3://` 范围读取 COS；2.0.1 构建使用 6.0.9。
+
 ## 从源码构建
 
-支持 Linux（x86_64、ARM64）、macOS（ARM64）和 Windows（x64，MSVC）。
+支持 Linux（x86_64、ARM64）、macOS（x86_64、ARM64）和 Windows（x64、ARM64，MSVC，DuckDB 2.0）。
 
 在 Linux 和 macOS 上，安装 CMake、Ninja、C++ 工具链、libcurl、OpenSSL 和 Python 3.10 或更高版本，然后在仓库根目录运行：
 

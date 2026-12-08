@@ -19,6 +19,7 @@ static string ValidateLabel(const string &label, const string &key) {
 	return label;
 }
 
+#ifndef __EMSCRIPTEN__
 struct WebIdentityConfig {
 	TencentSTSOptions options;
 	string provider_id;
@@ -114,6 +115,8 @@ static TencentCredentials ResolveCredentials(ClientContext &context, string &cha
 	throw InvalidInputException("No Tencent credentials found in CHAIN");
 }
 
+#endif
+
 static string GetOption(const CreateSecretInput &input, const string &name, const string &fallback = "") {
 	auto it = input.options.find(name);
 	if (it == input.options.end()) {
@@ -125,6 +128,7 @@ static string GetOption(const CreateSecretInput &input, const string &name, cons
 	return it->second.GetValue<string>();
 }
 
+#ifndef __EMSCRIPTEN__
 static string ResolveRegion(ClientContext &context, const CreateSecretInput &input, const string &profile) {
 	string region;
 	if (input.options.count("region")) {
@@ -147,6 +151,8 @@ static string ResolveRegion(ClientContext &context, const CreateSecretInput &inp
 	ValidateLabel(region, "region");
 	return region;
 }
+
+#endif
 
 static vector<string> ResolveScopes(const CreateSecretInput &input) {
 	auto scopes = input.scope;
@@ -218,6 +224,7 @@ static unique_ptr<BaseSecret> CreateCOSConfigSecret(ClientContext &, CreateSecre
 	return BuildCompatibleSecret(input, "config", region, credentials, ResolveScopes(input));
 }
 
+#ifndef __EMSCRIPTEN__
 static unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &context, CreateSecretInput &input) {
 	if (!Settings::Get<EnableExternalAccessSetting>(context)) {
 		throw PermissionException("Tencent credentials require external access");
@@ -343,6 +350,14 @@ static unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &context, Create
 	}
 	return std::move(secret);
 }
+
+#else
+// Browser WASM cannot discover native environment, tccli, CVM or TKE credentials
+// or use the native STS transport. Never silently fall back to another identity.
+static unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &, CreateSecretInput &) {
+	throw NotImplementedException("Automatic Tencent credential discovery is unavailable in WebAssembly; use TYPE cos, PROVIDER config with temporary credentials");
+}
+#endif
 
 void RegisterTencentSecret(ExtensionLoader &loader) {
 	SecretType cos;

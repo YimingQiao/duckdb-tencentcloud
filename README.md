@@ -67,9 +67,36 @@ The `config` provider accepts explicit credentials. Use `CHAIN 'sts'` with `ASSU
 
 The `v2.0` branch maintains DuckDB 2.0.x compatibility. Each supported patch version has its own binary.
 
+## Browser WebAssembly
+
+On DuckDB-Wasm 2.0.1 (exception-handling and threaded builds), the `config`
+provider supports authenticated reads through the browser HTTPFS implementation.
+Use temporary, least-privilege COS credentials and an explicit bucket scope:
+
+```sql
+LOAD httpfs;
+LOAD tencentcloud;
+CREATE SECRET browser_cos (
+    TYPE cos, PROVIDER config,
+    REGION 'ap-guangzhou', KEY_ID '<temporary-id>',
+    SECRET '<temporary-key>', SESSION_TOKEN '<temporary-token>',
+    SCOPE 'cos://<bucket-name-appid>/'
+);
+SELECT count(*) FROM 'cos://<bucket-name-appid>/events/*.parquet';
+```
+
+The bucket must allow the browser origin and required HTTP headers in its CORS
+configuration. The browser cannot use native environment/profile discovery,
+instance metadata, or native STS requests; `credential_chain` reports an explicit
+unsupported-operation error instead of silently falling back to another identity.
+Do not expose long-lived COS keys in a web page. Check the community compatibility
+matrix before installing a published Wasm package. The 1.5.6 exception-handling
+build also works with an explicit `s3://` scope when compiled using the
+matching Emscripten 3.1.71 toolchain; the 2.0.1 builds use 6.0.9.
+
 ## Build from source
 
-Supported platforms are Linux (x86_64 and ARM64), macOS (ARM64), and Windows (x64, MSVC).
+Supported platforms are Linux (x86_64 and ARM64), macOS (x86_64 and ARM64), and Windows (x64 and ARM64, MSVC, DuckDB 2.0).
 
 On Linux and macOS, install CMake, Ninja, a C++ toolchain, libcurl, OpenSSL, and Python 3.10 or later. From the repository root, run:
 
