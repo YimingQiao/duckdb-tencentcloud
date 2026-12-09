@@ -1,5 +1,6 @@
 #include "tencentcloud_credentials.hpp"
 #include "tencentcloud_sts.hpp"
+#include "tencentcloud_identity.hpp"
 #include <algorithm>
 #include <ctime>
 #include "duckdb/main/settings.hpp"
@@ -11,7 +12,7 @@
 
 namespace duckdb {
 
-static string ValidateLabel(const string &label, const string &key) {
+string ValidateTencentDNSLabel(const string &label, const string &key) {
 	if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-' ||
 	    label.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != string::npos) {
 		throw InvalidInputException("%s must be a lowercase DNS label", key);
@@ -135,7 +136,7 @@ static string ResolveRegion(ClientContext &context, const CreateSecretInput &inp
 		region = GetOption(input, "region", "");
 	} else {
 		Value setting;
-		if (context.TryGetCurrentSetting("s3_region", setting) && !setting.IsNull()) {
+		if (input.type != "tencentcloud" && context.TryGetCurrentSetting("s3_region", setting) && !setting.IsNull()) {
 			region = setting.GetValue<string>();
 		}
 		if (region.empty()) {
@@ -145,10 +146,13 @@ static string ResolveRegion(ClientContext &context, const CreateSecretInput &inp
 			region = ReadTencentProfileRegion(context, profile.empty() ? "default" : profile);
 		}
 		if (region.empty()) {
+			if (input.type == "tencentcloud") {
+				throw InvalidInputException("Tencent Cloud requires region: set REGION, TENCENTCLOUD_REGION or the tccli profile region");
+			}
 			throw InvalidInputException("Tencent COS requires region: set REGION, s3_region, TENCENTCLOUD_REGION or the tccli profile region");
 		}
 	}
-	ValidateLabel(region, "region");
+	ValidateTencentDNSLabel(region, "region");
 	return region;
 }
 
@@ -156,8 +160,14 @@ static string ResolveRegion(ClientContext &context, const CreateSecretInput &inp
 
 static vector<string> ResolveScopes(const CreateSecretInput &input) {
 	auto scopes = input.scope;
+	if (input.type == "tencentcloud") {
+		if (!scopes.empty() || input.options.count("bucket")) {
+			throw InvalidInputException("TYPE tencentcloud does not accept COS scopes or buckets");
+		}
+		return {""};
+	}
 	if (input.options.count("bucket")) {
-		auto bucket = ValidateLabel(GetOption(input, "bucket", ""), "bucket") + "/";
+		auto bucket = ValidateTencentDNSLabel(GetOption(input, "bucket", ""), "bucket") + "/";
 		auto prefix = "s3://" + bucket;
 		auto cos_prefix = "cos://" + bucket;
 		auto cosn_prefix = "cosn://" + bucket;
@@ -196,7 +206,10 @@ static vector<string> ResolveScopes(const CreateSecretInput &input) {
 static unique_ptr<KeyValueSecret> BuildCompatibleSecret(const CreateSecretInput &input, const char *provider,
                                                         const string &region, const TencentCredentials &credentials,
                                                         vector<string> scopes) {
-	auto secret = make_uniq<KeyValueSecret>(std::move(scopes), "s3", provider, input.name);
+	const bool cloud = input.type == "tencentcloud";
+	auto secret = make_uniq<KeyValueSecret>(std::move(scopes), cloud ? "tencentcloud" : "s3",
+	                                       cloud && string(provider) == "tencentcloud" ? "credential_chain" : provider,
+	                                       input.name);
 	secret->redact_keys = {"key_id", "secret", "session_token"};
 	auto &values = secret->secret_map;
 	values["key_id"] = Value(credentials.id);
@@ -205,9 +218,11 @@ static unique_ptr<KeyValueSecret> BuildCompatibleSecret(const CreateSecretInput 
 		values["session_token"] = Value(credentials.token);
 	}
 	values["region"] = Value(region);
-	values["endpoint"] = Value("cos." + region + ".myqcloud.com");
-	values["url_style"] = Value("vhost");
-	values["use_ssl"] = Value::BOOLEAN(true);
+	if (!cloud) {
+		values["endpoint"] = Value("cos." + region + ".myqcloud.com");
+		values["url_style"] = Value("vhost");
+		values["use_ssl"] = Value::BOOLEAN(true);
+	}
 	return secret;
 }
 
@@ -218,14 +233,18 @@ static unique_ptr<BaseSecret> CreateCOSConfigSecret(ClientContext &, CreateSecre
 	credentials.token = GetOption(input, "session_token");
 	if (credentials.id.empty() != credentials.key.empty() ||
 	    (!credentials.token.empty() && credentials.id.empty())) {
-		throw InvalidInputException("Set both KEY_ID and SECRET for COS authentication");
+		throw InvalidInputException("Set both KEY_ID and SECRET for %s authentication",
+		                            input.type == "tencentcloud" ? "Tencent Cloud" : "COS");
 	}
-	auto region = ValidateLabel(GetOption(input, "region"), "region");
+	if (input.type == "tencentcloud" && credentials.id.empty()) {
+		throw InvalidInputException("TYPE tencentcloud requires explicit credentials with PROVIDER config");
+	}
+	auto region = ValidateTencentDNSLabel(GetOption(input, "region"), "region");
 	return BuildCompatibleSecret(input, "config", region, credentials, ResolveScopes(input));
 }
 
 #ifndef __EMSCRIPTEN__
-static unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &context, CreateSecretInput &input) {
+unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &context, CreateSecretInput &input) {
 	if (!Settings::Get<EnableExternalAccessSetting>(context)) {
 		throw PermissionException("Tencent credentials require external access");
 	}
@@ -354,12 +373,18 @@ static unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &context, Create
 #else
 // Browser WASM cannot discover native environment, tccli, CVM or TKE credentials
 // or use the native STS transport. Never silently fall back to another identity.
-static unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &, CreateSecretInput &) {
+unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &, CreateSecretInput &) {
 	throw NotImplementedException("Automatic Tencent credential discovery is unavailable in WebAssembly; use TYPE cos, PROVIDER config with temporary credentials");
 }
 #endif
 
 void RegisterTencentSecret(ExtensionLoader &loader) {
+	SecretType cloud;
+	cloud.name = decltype(cloud.name)("tencentcloud");
+	cloud.deserializer = KeyValueSecret::Deserialize<KeyValueSecret>;
+	cloud.default_provider = "credential_chain";
+	cloud.extension = "tencentcloud";
+	loader.RegisterSecretType(cloud);
 	SecretType cos;
 	cos.name = decltype(cos.name)("cos");
 	cos.deserializer = KeyValueSecret::Deserialize<KeyValueSecret>;
@@ -381,6 +406,9 @@ void RegisterTencentSecret(ExtensionLoader &loader) {
 	provider.secret_type = "cos";
 	provider.provider = "credential_chain";
 	loader.RegisterFunction(provider);
+	provider.secret_type = "tencentcloud";
+	provider.named_parameters.erase("bucket");
+	loader.RegisterFunction(provider);
 
 	CreateSecretFunction config;
 	config.secret_type = "cos";
@@ -389,6 +417,9 @@ void RegisterTencentSecret(ExtensionLoader &loader) {
 	for (auto name : {"region", "bucket", "key_id", "secret", "session_token"}) {
 		config.named_parameters[name] = LogicalType::VARCHAR;
 	}
+	loader.RegisterFunction(config);
+	config.secret_type = "tencentcloud";
+	config.named_parameters.erase("bucket");
 	loader.RegisterFunction(config);
 }
 } // namespace duckdb

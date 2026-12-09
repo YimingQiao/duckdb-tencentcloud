@@ -1,0 +1,404 @@
+#include "tencentcloud_identity.hpp"
+#include "cos_buckets.hpp"
+#include "tencentcloud_tls.hpp"
+#include "duckdb/function/table_function.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
+#include "tencentcloud/core/CommonClient.h"
+#include "yyjson.hpp"
+#include "duckdb/common/unordered_set.hpp"
+#include <cstdlib>
+
+namespace duckdb {
+using namespace duckdb_yyjson;
+
+namespace {
+using JsonDocument = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
+
+string JsonString(yyjson_val *object, const char *key) {
+	auto field = yyjson_obj_get(object, key);
+	return yyjson_is_str(field) ? yyjson_get_str(field) : "";
+}
+
+Value StringColumn(yyjson_val *object, const char *key) {
+	auto field = yyjson_obj_get(object, key);
+	return yyjson_is_str(field) ? Value(yyjson_get_str(field)) : Value();
+}
+
+TencentCloud::CommonClient MakeClient(const char *service, const char *version, const TencentCloudIdentity &identity) {
+	TencentCloud::HttpProfile http;
+	http.SetEndpoint(string(service) + ".tencentcloudapi.com");
+	http.SetConnectTimeout(3);
+	http.SetReqTimeout(15);
+	std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
+	if (auto ca = TencentCABundle(curl.get())) {
+		http.SetCaInfo(ca);
+	}
+	TencentCloud::ClientProfile profile;
+	profile.SetHttpProfile(http);
+	auto &credentials = identity.credentials;
+	TencentCloud::Credential credential(credentials.id, credentials.key, credentials.token);
+	return TencentCloud::CommonClient(service, version, credential, identity.region, profile);
+}
+
+JsonDocument CallAPI(TencentCloud::CommonClient &client, const char *action, const string &payload) {
+	auto outcome = client.MakeRequestJson(action, payload);
+	string transport_error;
+	string body;
+	if (outcome.IsSuccess()) {
+		body = outcome.GetResult().Body();
+	} else {
+		auto error = outcome.GetError();
+		transport_error = error.GetErrorCode();
+		// The SDK includes the response body in ServiceNetworkError for non-200 responses.
+		auto message = error.GetErrorMessage();
+		auto start = message.find(", ");
+		if (transport_error == "ServiceNetworkError" && start != string::npos) {
+			body = message.substr(start + 2);
+		}
+	}
+	JsonDocument document(yyjson_read(body.data(), body.size(), 0), yyjson_doc_free);
+	auto response = yyjson_obj_get(yyjson_doc_get_root(document.get()), "Response");
+	auto error = yyjson_obj_get(response, "Error");
+	if (error || !transport_error.empty() || !yyjson_is_obj(response)) {
+		auto code = JsonString(error, "Code");
+		if (code.empty()) {
+			code = transport_error.empty() ? "InvalidResponse" : transport_error;
+		}
+		auto request = JsonString(response, "RequestId");
+		throw IOException("Tencent Cloud %s failed (%s, RequestId: %s)", action, code,
+		                  request.empty() ? "unavailable" : request);
+	}
+	return document;
+}
+
+vector<vector<Value>> GetIdentity(const TencentCloudIdentity &identity) {
+	auto client = MakeClient("sts", "2018-08-13", identity);
+	auto doc = CallAPI(client, "GetCallerIdentity", "{}");
+	auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
+	auto account = StringColumn(response, "AccountId");
+	if (account.IsNull()) {
+		throw IOException("Invalid GetCallerIdentity response (RequestId: %s)", JsonString(response, "RequestId"));
+	}
+	return {{std::move(account), StringColumn(response, "UserId"), StringColumn(response, "PrincipalId"),
+	         StringColumn(response, "Arn"), StringColumn(response, "Type"), StringColumn(response, "RequestId")}};
+}
+
+vector<vector<Value>> ListCatalogs(const TencentCloudIdentity &identity) {
+	auto client = MakeClient("dlc", "2021-01-25", identity);
+	vector<vector<Value>> rows;
+	unordered_set<string> seen_ids;
+	while (true) {
+		auto payload = "{\"Limit\":100,\"Offset\":" + std::to_string(rows.size()) + "}";
+		auto doc = CallAPI(client, "DescribeCatalogs", payload);
+		auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
+		auto catalogs = yyjson_obj_get(response, "Catalogs");
+		auto total = yyjson_obj_get(response, "Total");
+		auto size = yyjson_arr_size(catalogs);
+		if (!yyjson_is_uint(total) || (!yyjson_is_arr(catalogs) && !yyjson_is_null(catalogs)) ||
+		    (size == 0 && rows.size() < yyjson_get_uint(total))) {
+			throw IOException("Invalid DescribeCatalogs page (RequestId: %s)", JsonString(response, "RequestId"));
+		}
+		for (idx_t index = 0; index < size; ++index) {
+			auto item = yyjson_arr_get(catalogs, index);
+			auto id = StringColumn(item, "Id");
+			auto name = StringColumn(item, "Name");
+			auto type = StringColumn(item, "Type");
+			if (id.IsNull() || name.IsNull() || type.IsNull() || !seen_ids.insert(StringValue::Get(id)).second) {
+				throw IOException("Invalid DescribeCatalogs entry (RequestId: %s)", JsonString(response, "RequestId"));
+			}
+			rows.push_back({std::move(id), std::move(name), std::move(type), Value(identity.region),
+			                StringColumn(item, "CreateTime"), StringColumn(item, "UpdateTime")});
+		}
+		if (rows.size() >= yyjson_get_uint(total)) {
+			return rows;
+		}
+	}
+}
+
+string CatalogPayload(const string &catalog, const string &schema, const string &table, optional_idx offset) {
+	std::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)> doc(yyjson_mut_doc_new(nullptr),
+	                                                                    yyjson_mut_doc_free);
+	auto object = doc ? yyjson_mut_obj(doc.get()) : nullptr;
+	if (!object || !yyjson_mut_obj_add_str(doc.get(), object, "CatalogName", catalog.c_str()) ||
+	    (!schema.empty() && !yyjson_mut_obj_add_str(doc.get(), object, "SchemaName", schema.c_str())) ||
+	    (!table.empty() && !yyjson_mut_obj_add_str(doc.get(), object, "TableName", table.c_str())) ||
+	    (offset.IsValid() && (!yyjson_mut_obj_add_uint(doc.get(), object, "Limit", 100) ||
+	                          !yyjson_mut_obj_add_uint(doc.get(), object, "Offset", offset.GetIndex())))) {
+		throw IOException("Could not construct TCLake catalog request");
+	}
+	yyjson_mut_doc_set_root(doc.get(), object);
+	std::unique_ptr<char, decltype(&std::free)> payload(yyjson_mut_write(doc.get(), 0, nullptr), std::free);
+	if (!payload) {
+		throw IOException("Could not encode TCLake catalog request");
+	}
+	return payload.get();
+}
+
+vector<string> ListCatalogNames(TencentCloud::CommonClient &client, const string &catalog, const string &schema) {
+	auto action = schema.empty() ? "DescribeSchemaNamesPage" : "DescribeCatalogTableNamesPage";
+	auto field = schema.empty() ? "SchemaNames" : "TableNames";
+	vector<string> names;
+	unordered_set<string> seen_names;
+	while (true) {
+		auto doc = CallAPI(client, action, CatalogPayload(catalog, schema, "", optional_idx(names.size())));
+		auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
+		auto entries = yyjson_obj_get(response, field);
+		auto total = yyjson_obj_get(response, "TotalCount");
+		auto count = yyjson_arr_size(entries);
+		if (!yyjson_is_uint(total) || (entries && !yyjson_is_arr(entries) && !yyjson_is_null(entries)) ||
+		    (count == 0 && names.size() < yyjson_get_uint(total))) {
+			throw IOException("Invalid %s page (RequestId: %s)", action, JsonString(response, "RequestId"));
+		}
+		for (idx_t i = 0; i < count; ++i) {
+			auto name = JsonString(yyjson_arr_get(entries, i), "Name");
+			if (name.empty() || !seen_names.insert(name).second) {
+				throw IOException("Invalid or repeated name in %s page (RequestId: %s)", action,
+				                  JsonString(response, "RequestId"));
+			}
+			names.push_back(std::move(name));
+		}
+		if (names.size() >= yyjson_get_uint(total)) {
+			return names;
+		}
+	}
+}
+
+LogicalType CatalogColumnType() {
+	return LogicalType::STRUCT({{"name", LogicalType::VARCHAR},
+	                            {"type", LogicalType::VARCHAR},
+	                            {"type_text", LogicalType::VARCHAR},
+	                            {"comment", LogicalType::VARCHAR},
+	                            {"nullable", LogicalType::BOOLEAN},
+	                            {"is_primary_key", LogicalType::BOOLEAN}});
+}
+
+Value BooleanColumn(yyjson_val *object, const char *key) {
+	auto field = yyjson_obj_get(object, key);
+	return yyjson_is_bool(field) ? Value::BOOLEAN(yyjson_get_bool(field)) : Value(LogicalType::BOOLEAN);
+}
+
+vector<vector<Value>> GetTableInfo(TencentCloud::CommonClient &client, const string &catalog, const string &schema,
+                                   const string &name, const string &region) {
+	auto doc = CallAPI(client, "DescribeCatalogTableInfo", CatalogPayload(catalog, schema, name, optional_idx()));
+	auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
+	auto table = yyjson_obj_get(response, "Table");
+	auto columns = yyjson_obj_get(table, "Columns");
+	auto properties = yyjson_obj_get(table, "Properties");
+	auto request_id = JsonString(response, "RequestId");
+	if (!yyjson_is_obj(table) || JsonString(table, "Name").empty() ||
+	    (columns && !yyjson_is_arr(columns) && !yyjson_is_null(columns)) ||
+	    (properties && !yyjson_is_arr(properties) && !yyjson_is_null(properties))) {
+		throw IOException("Invalid DescribeCatalogTableInfo response (RequestId: %s)", request_id);
+	}
+	auto column_type = CatalogColumnType();
+	vector<Value> column_values;
+	for (idx_t i = 0; i < yyjson_arr_size(columns); ++i) {
+		auto column = yyjson_arr_get(columns, i);
+		auto column_name = StringColumn(column, "Name");
+		if (column_name.IsNull()) {
+			throw IOException("Invalid column in DescribeCatalogTableInfo response (RequestId: %s)", request_id);
+		}
+		column_values.push_back(
+		    Value::STRUCT(column_type, {std::move(column_name), StringColumn(column, "Type"),
+		                                StringColumn(column, "TypeText"), StringColumn(column, "Comment"),
+		                                BooleanColumn(column, "Nullable"), BooleanColumn(column, "IsPrimaryKey")}));
+	}
+	Value location;
+	Value metadata_location;
+	Value manifest_location;
+	for (idx_t i = 0; i < yyjson_arr_size(properties); ++i) {
+		auto property = yyjson_arr_get(properties, i);
+		auto key = JsonString(property, "Key");
+		if (key == "location") {
+			location = StringColumn(property, "Value");
+		} else if (key == "metadata_location") {
+			metadata_location = StringColumn(property, "Value");
+		} else if (key == "lance.manifest-location") {
+			manifest_location = StringColumn(property, "Value");
+		}
+	}
+	return {{Value(catalog), Value(schema), StringColumn(table, "Name"), Value(region),
+	         StringColumn(table, "TableFormat"), StringColumn(table, "TableType"), StringColumn(table, "Comment"),
+	         std::move(location), std::move(metadata_location), std::move(manifest_location),
+	         Value::LIST(column_type, std::move(column_values)), StringColumn(response, "RequestId")}};
+}
+
+enum class Discovery { IDENTITY, BUCKETS, CATALOGS, SCHEMAS, TABLES, TABLE_INFO };
+
+struct DiscoveryBindData : TableFunctionData {
+	string secret;
+	string region;
+	string catalog;
+	string schema;
+	string table;
+
+	unique_ptr<FunctionData> Copy() const override {
+		return make_uniq<DiscoveryBindData>(*this);
+	}
+
+	bool Equals(const FunctionData &other) const override {
+		auto &data = other.Cast<DiscoveryBindData>();
+		return secret == data.secret && region == data.region && catalog == data.catalog && schema == data.schema &&
+		       table == data.table;
+	}
+};
+
+string ReadName(const Value &value, const char *parameter) {
+	if (value.IsNull() || StringValue::Get(value).empty() || StringValue::Get(value).find('\0') != string::npos) {
+		throw InvalidInputException("%s must be a non-empty name", parameter);
+	}
+	return StringValue::Get(value);
+}
+
+struct DiscoveryState : GlobalTableFunctionState {
+	vector<vector<Value>> rows;
+	idx_t offset = 0;
+};
+
+string ReadOption(const TableFunctionBindInput &input, const char *key) {
+	auto it = input.named_parameters.find(key);
+	if (it == input.named_parameters.end()) {
+		return {};
+	}
+	if (it->second.IsNull() || StringValue::Get(it->second).empty()) {
+		throw InvalidInputException("%s must be a non-empty string", key);
+	}
+	return StringValue::Get(it->second);
+}
+
+using ColumnNames = vector<decltype(CreateSecretInput().name)>;
+
+template <Discovery kind>
+unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &input, vector<LogicalType> &types,
+                                       ColumnNames &names) {
+	auto data = make_uniq<DiscoveryBindData>();
+	data->secret = ReadOption(input, "secret");
+	data->region = ReadOption(input, "region");
+	if (!input.inputs.empty()) {
+		data->catalog = ReadName(input.inputs[0], "catalog");
+	}
+	if (input.inputs.size() > 1) {
+		data->schema = ReadName(input.inputs[1], "schema");
+	}
+	if (input.inputs.size() > 2) {
+		data->table = ReadName(input.inputs[2], "table");
+	}
+	switch (kind) {
+	case Discovery::IDENTITY:
+		names = {"account_id", "user_id", "principal_id", "arn", "type", "request_id"};
+		break;
+	case Discovery::BUCKETS:
+		names = {"name", "region", "created_at"};
+		break;
+	case Discovery::CATALOGS:
+		names = {"catalog_id", "name", "type", "region", "created_at", "updated_at"};
+		break;
+	case Discovery::SCHEMAS:
+		names = {"catalog_name", "schema_name", "region"};
+		break;
+	case Discovery::TABLES:
+		names = {"catalog_name", "schema_name", "table_name", "region"};
+		break;
+	case Discovery::TABLE_INFO:
+		names = {"catalog_name",      "schema_name",       "table_name", "region",
+		         "table_format",      "table_type",        "comment",    "location",
+		         "metadata_location", "manifest_location", "columns",    "request_id"};
+		break;
+	}
+	types.assign(names.size(), LogicalType::VARCHAR);
+	if (kind == Discovery::BUCKETS) {
+		types.back() = LogicalType::TIMESTAMP_TZ;
+	} else if (kind == Discovery::TABLE_INFO) {
+		types[10] = LogicalType::LIST(CatalogColumnType());
+	}
+	return std::move(data);
+}
+
+vector<vector<Value>> BrowseCatalog(Discovery kind, const TencentCloudIdentity &identity,
+                                    const DiscoveryBindData &data) {
+	auto client = MakeClient("dlc", "2021-01-25", identity);
+	if (kind == Discovery::TABLE_INFO) {
+		return GetTableInfo(client, data.catalog, data.schema, data.table, identity.region);
+	}
+	auto schemas = data.schema.empty() ? ListCatalogNames(client, data.catalog, "") : vector<string> {data.schema};
+	vector<vector<Value>> rows;
+	for (const auto &schema : schemas) {
+		if (kind == Discovery::SCHEMAS) {
+			rows.push_back({Value(data.catalog), Value(schema), Value(identity.region)});
+			continue;
+		}
+		for (const auto &table : ListCatalogNames(client, data.catalog, schema)) {
+			rows.push_back({Value(data.catalog), Value(schema), Value(table), Value(identity.region)});
+		}
+	}
+	return rows;
+}
+
+template <Discovery kind>
+unique_ptr<GlobalTableFunctionState> InitDiscovery(ClientContext &context, TableFunctionInitInput &input) {
+	auto &data = input.bind_data->Cast<DiscoveryBindData>();
+	auto identity = ResolveTencentCloudIdentity(context, data.secret, data.region);
+	auto state = make_uniq<DiscoveryState>();
+	if (kind == Discovery::IDENTITY) {
+		state->rows = GetIdentity(identity);
+	} else if (kind == Discovery::BUCKETS) {
+		state->rows = ListCOSBuckets(identity.credentials, data.region);
+	} else if (kind == Discovery::CATALOGS) {
+		state->rows = ListCatalogs(identity);
+	} else {
+		state->rows = BrowseCatalog(kind, identity, data);
+	}
+	return std::move(state);
+}
+
+void ScanDiscovery(ClientContext &, TableFunctionInput &input, DataChunk &output) {
+	auto &state = input.global_state->Cast<DiscoveryState>();
+	auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, state.rows.size() - state.offset);
+#ifdef TENCENTCLOUD_TYPED_KWARGS
+	output.SetChildCardinality(count);
+#else
+	output.SetCardinality(count);
+#endif
+	for (idx_t row = 0; row < count; ++row) {
+		auto &values = state.rows[state.offset + row];
+		for (idx_t column = 0; column < values.size(); ++column) {
+			output.data[column].SetValue(row, values[column]);
+		}
+	}
+	state.offset += count;
+}
+
+template <Discovery kind>
+TableFunction DiscoveryFunction(const char *name, std::initializer_list<const char *> arguments = {}) {
+#ifdef TENCENTCLOUD_TYPED_KWARGS
+	FunctionSignature signature;
+	for (const auto *argument : arguments) {
+		signature.AddPositionalOnly(argument, LogicalType::VARCHAR);
+	}
+	signature.WithTypedKwargs("options", [](TypedKwargs &options) {
+		options.Add("secret", LogicalType::VARCHAR).Add("region", LogicalType::VARCHAR);
+	});
+	TableFunction function(name, std::move(signature), ScanDiscovery, BindDiscovery<kind>, InitDiscovery<kind>);
+#else
+	TableFunction function(name, vector<LogicalType>(arguments.size(), LogicalType::VARCHAR), ScanDiscovery,
+	                       BindDiscovery<kind>, InitDiscovery<kind>);
+	function.named_parameters["secret"] = LogicalType::VARCHAR;
+	function.named_parameters["region"] = LogicalType::VARCHAR;
+#endif
+	return function;
+}
+} // namespace
+
+void RegisterDiscovery(ExtensionLoader &loader) {
+	loader.RegisterFunction(DiscoveryFunction<Discovery::IDENTITY>("tencentcloud_identity"));
+	loader.RegisterFunction(DiscoveryFunction<Discovery::BUCKETS>("cos_buckets"));
+	loader.RegisterFunction(DiscoveryFunction<Discovery::CATALOGS>("tclake_catalogs"));
+	loader.RegisterFunction(DiscoveryFunction<Discovery::SCHEMAS>("tclake_schemas", {"catalog"}));
+	TableFunctionSet tables("tclake_tables");
+	tables.AddFunction(DiscoveryFunction<Discovery::TABLES>("tclake_tables", {"catalog"}));
+	tables.AddFunction(DiscoveryFunction<Discovery::TABLES>("tclake_tables", {"catalog", "schema"}));
+	loader.RegisterFunction(tables);
+	loader.RegisterFunction(
+	    DiscoveryFunction<Discovery::TABLE_INFO>("tclake_table_info", {"catalog", "schema", "table"}));
+}
+} // namespace duckdb

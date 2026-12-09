@@ -77,7 +77,7 @@ jobs:
           echo "$dest" >> "$GITHUB_PATH"
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y libcurl4-openssl-dev ninja-build
+        run: sudo apt-get update -qq && sudo apt-get install -y libcurl4-openssl-dev libxml2-dev ninja-build
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
         with:
@@ -89,6 +89,9 @@ jobs:
           fi
           scripts/build_for_cli.sh ${{ matrix.duckdb }}
           python test/python/test_credentials.py build/cli/extension/tencentcloud/tencentcloud.duckdb_extension
+      - name: Test native identity and resource discovery offline
+        if: runner.os != 'Windows'
+        run: python test/python/test_discovery.py build/cli/extension/tencentcloud/tencentcloud.duckdb_extension
       - name: Test CVM and TKE credentials offline
         if: matrix.runner == 'ubuntu-24.04'
         run: |
@@ -115,7 +118,7 @@ jobs:
           platform=$(duckdb -csv -noheader -c "PRAGMA platform" | tr -d '\r')
           mkdir -p dist
           tar -czf "dist/tencentcloud-duckdb-${{ matrix.duckdb }}-$platform.tar.gz" \
-            LICENSE -C build/cli/extension/tencentcloud tencentcloud.duckdb_extension
+            LICENSE third_party/tencentcloud-sdk/LICENSE -C build/cli/extension/tencentcloud tencentcloud.duckdb_extension
       - uses: actions/upload-artifact@v4
         with:
           name: extension-${{ matrix.duckdb }}-${{ matrix.runner }}

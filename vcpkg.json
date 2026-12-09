@@ -1,5 +1,6 @@
 {
   "dependencies": [
+    { "name": "libxml2", "platform": "!emscripten" },
     { "name": "curl", "platform": "!emscripten" },
     { "name": "openssl", "platform": "!emscripten" }
   ],
