@@ -19,7 +19,7 @@ See the [community package matrix](https://duckdb.org/community_extensions/exten
 
 ## Identity and resource discovery
 
-These functions require a native build with discovery support and `enable_external_access` enabled. If the community package lacks them, [build from source](#build-from-source) and load the resulting `tencentcloud.duckdb_extension` by path.
+If the community package lacks them, [build from source](#build-from-source) and load the resulting `tencentcloud.duckdb_extension` by path.
 
 Replace `tpch`, `sf1`, and `nation` with names from your account. See [Authentication](#authentication) for credential setup.
 
