@@ -147,7 +147,7 @@ For clusters with private network access only, set `TENCENTCLOUD_STS_ENDPOINT=st
 
 The `config` provider accepts explicit credentials. Use `CHAIN 'sts'` with `ASSUME_ROLE_ARN` to assume a CAM role, or specify an ordered chain such as `CHAIN 'env;profile;cvm_role'`.
 
-The `v2.0` branch maintains DuckDB 2.0.x compatibility. Each supported patch version has its own binary.
+The [`v2.0-cyanoptera`](https://github.com/YimingQiao/duckdb-tencentcloud/tree/v2.0-cyanoptera) branch maintains DuckDB 2.0.x compatibility. Each supported patch version has its own binary.
 
 ## Browser WebAssembly
 
