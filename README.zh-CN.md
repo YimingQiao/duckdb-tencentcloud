@@ -51,7 +51,7 @@ COPY (SELECT 42 AS id) TO 'cos://<bucket-name-appid>/output/sample.parquet' (FOR
 
 需要显式提供凭证时，可选用 `config`。要扮演 CAM 角色，可使用 `CHAIN 'sts'` 和 `ASSUME_ROLE_ARN`。也可通过 `CHAIN 'env;profile;cvm_role'` 指定凭证查找顺序。
 
-DuckDB 2.0.x 的修复在 `v2.0` 分支维护，每个 DuckDB 补丁版本单独构建发布包。
+DuckDB 2.0.x 的修复在 [`v2.0-cyanoptera`](https://github.com/YimingQiao/duckdb-tencentcloud/tree/v2.0-cyanoptera) 分支维护，每个 DuckDB 补丁版本单独构建发布包。
 
 ## 从源码构建
 
