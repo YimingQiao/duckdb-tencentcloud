@@ -284,6 +284,19 @@ class TencentSecretTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("ASSUME_ROLE_ARN", result.stderr)
 
+    def test_tencentcloud_identity_isolated_from_s3(self):
+        setup = ("CREATE SECRET aws_s3 (TYPE s3, KEY_ID 'fixture-s3-id', SECRET 'fixture-s3-key', "
+                 "REGION 'us-east-1', SCOPE 's3://fixture-aws/'); "
+                 "CREATE SECRET cloud (TYPE tencentcloud, PROVIDER config, KEY_ID 'fixture-tc-id', "
+                 "SECRET 'fixture-tc-key', REGION 'ap-shanghai'); ")
+        result = execute(setup + "SELECT name FROM which_secret('s3://fixture-aws/data', 's3'); "
+                         "SELECT count(*) FROM which_secret('s3://other/data', 's3');", {})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-2:], ["aws_s3", "0"])
+        result = execute(setup + "FROM tencentcloud_identity(secret := 'aws_s3');", {})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("TYPE tencentcloud", result.stderr)
+
     def test_external_access(self):
         sql = "FROM duckdb_secrets(); SET enable_external_access=false; "
         result = execute(sql + f"CREATE SECRET cos ({OPTIONS});", CREDENTIALS)

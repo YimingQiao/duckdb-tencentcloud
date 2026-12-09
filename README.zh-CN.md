@@ -2,22 +2,71 @@
 
 [English](README.md)
 
-`tencentcloud` 扩展为 DuckDB 访问腾讯云对象存储（COS）提供身份认证。配合 `httpfs`，DuckDB 可以通过 `cos://` 路径读写 COS 对象。
+在 DuckDB 中查询腾讯云身份、COS 存储桶和 TCLake 元数据，或使用 `httpfs` 读写 COS 对象。
 
-## 快速开始
+![DuckDB 终端录屏](docs/terminal-demo.gif)
 
-**DuckDB 2.0.0 及以上**支持 `cos://` 路径，**DuckDB 1.5.5 和 1.5.6** 可通过显式限定范围的 `s3://` 路径访问 COS（见下文）。扩展已被 [DuckDB 社区扩展仓库](https://github.com/duckdb/community-extensions/pull/3892)收录。在普通 DuckDB 会话中安装一次：
+TPC-H 演示数据。[MP4](docs/terminal-demo.mp4) · [VHS 脚本](docs/terminal-demo.tape)
+
+## 安装
 
 ```sql
 INSTALL tencentcloud FROM community;
+LOAD tencentcloud;
 ```
 
-之后每次会话可直接按名称加载。这已在 macOS ARM64 上使用 DuckDB 2.0.1 验证。按下节说明配置凭证来源，并在创建 Secret 时填写所在地域。读写对象时，将路径中的 `<bucket-name-appid>` 替换为存储桶全名（含 APPID）。
+各版本的发布情况见[社区扩展兼容性矩阵](https://duckdb.org/community_extensions/extensions/tencentcloud)。
+
+## 身份与资源发现
+
+以下函数需要支持资源发现的原生构建，并启用 `enable_external_access`。如果社区包还没有这些函数，可以[从源码构建](#从源码构建)，然后按路径加载生成的 `tencentcloud.duckdb_extension`。
+
+将 `tpch`、`sf1` 和 `nation` 换成自己账号下的名称。凭证配置见[身份认证](#身份认证)。
+
+```sql
+FROM tencentcloud_identity();
+FROM cos_buckets(region := 'ap-shanghai');
+FROM tclake_catalogs();
+FROM tclake_schemas('tpch');
+FROM tclake_tables('tpch', 'sf1');
+FROM tclake_table_info('tpch', 'sf1', 'nation');
+```
+
+DuckDB 在首次需要认证时查找默认凭证，在当前连接中缓存，并在已知凭证快到期时刷新。用 `SET tencentcloud_default_credentials = false;` 关闭资源发现的默认凭证链。
+
+指定 TCCLI profile 时，创建 `TYPE tencentcloud` Secret。
+
+```sql
+CREATE SECRET tc (
+    TYPE tencentcloud, PROVIDER credential_chain,
+    PROFILE 'dev', REGION 'ap-shanghai'
+);
+FROM tencentcloud_identity(secret := 'tc');
+```
+
+这六个函数都接受可选参数 `secret` 和 `region`。
+
+- `secret` 指定 `TYPE tencentcloud` Secret 的名称。省略时使用唯一的显式 Secret，找不到时走默认凭证链。有多个时需指定名称。
+- `region` 覆盖 STS 和 TCLake 查询的地域。在 `cos_buckets()` 中，它按地域筛选，省略时列出所有地域的桶。
+
+云端调用失败时，错误会包含服务端提供的错误码和请求 ID。
+
+### 函数
+
+- `tencentcloud_identity()` 调用 STS `GetCallerIdentity`，返回 `account_id`、`user_id`、`principal_id`、`arn`、`type` 和 `request_id`。
+- `cos_buckets()` 返回带 APPID 后缀的桶名 `name`、`region` 和创建时间 `created_at`（`TIMESTAMPTZ`）。`cos://<name>/` 使用完整桶名。
+- `tclake_catalogs()` 列出所选地域的 DLC 顶层 catalog，返回 `catalog_id`、`name`、`type`、`region`、`created_at` 和 `updated_at`。时间字段以文本返回。[DescribeCatalogs](https://cloud.tencent.com/document/api/1342/138721)
+- `tclake_schemas(catalog)` 列出可见的 schema，返回 `catalog_name`、`schema_name` 和 `region`。[DescribeSchemaNamesPage](https://cloud.tencent.com/document/api/1342/138720)
+- `tclake_tables(catalog[, schema])` 列出一个 schema 或所有可见 schema 中的表，返回 `catalog_name`、`schema_name`、`table_name` 和 `region`。[DescribeCatalogTableNamesPage](https://cloud.tencent.com/document/api/1342/138722)
+- `tclake_table_info(catalog, schema, table)` 返回一行表元数据，包括表格式、类型、注释、`location`、`columns` 和 `request_id`。`columns` 是结构体列表，字段为 `name`、`type`、`type_text`、`comment`、`nullable` 和 `is_primary_key`。`metadata_location` 和 `manifest_location` 取自服务端返回值。读取数据行需要相应的表扫描入口。[DescribeCatalogTableInfo](https://cloud.tencent.com/document/api/1342/138724)
+
+## 读写 COS 对象
+
+DuckDB 2.0 及以上用 `httpfs` 和 `TYPE cos` Secret 读写对象。路径中的 `<bucket-name-appid>` 是带 APPID 后缀的完整桶名。
 
 ```sql
 INSTALL httpfs;
 LOAD httpfs;
-LOAD tencentcloud;
 
 CREATE SECRET cos_data (
     TYPE cos, PROVIDER credential_chain,
@@ -25,17 +74,14 @@ CREATE SECRET cos_data (
 );
 
 SELECT count(*) FROM 'cos://<bucket-name-appid>/events/*.parquet';
-```
-
-写入示例：
-
-```sql
 COPY (SELECT 42 AS id) TO 'cos://<bucket-name-appid>/output/sample.parquet' (FORMAT PARQUET);
 ```
 
+要访问 catalog 元数据里的 `cosn://` 路径，将对应的 `cosn://<bucket-name-appid>/` 加入 Secret 的 `SCOPE`。
+
 ### DuckDB 1.5.x（Variegata）
 
-1.5.x 的 `httpfs` 不支持自定义 URL 协议别名。读写 COS 时请使用 `s3://`，并显式设置存储桶范围，避免将腾讯云凭证用于无关的 S3 存储桶：
+DuckDB 1.5.5 和 1.5.6 使用 `s3://` 路径，并将 Secret 的范围限定到 COS 桶。
 
 ```sql
 CREATE SECRET cos_data (
@@ -45,10 +91,6 @@ CREATE SECRET cos_data (
 );
 SELECT count(*) FROM 's3://<bucket-name-appid>/events/*.parquet';
 ```
-
-请通过[兼容性矩阵](https://duckdb.org/community_extensions/extensions/tencentcloud)确认社区扩展发布包的可用性；旧版本可能需要从对应版本的源码构建。
-
-DuckDB 2.0 也为旧 Catalog 元数据注册 `cosn://` 别名。使用时需显式设置对应的 `cosn://<bucket-name-appid>/` Secret 范围；普通的 `cos://` Secret 不会自动匹配它。
 
 ## 身份认证
 
@@ -64,8 +106,6 @@ DuckDB 2.0 也为旧 Catalog 元数据注册 `cosn://` 别名。使用时需显�
 仅允许内网访问的集群可设置 `TENCENTCLOUD_STS_ENDPOINT=sts.internal.tencentcloudapi.com`。
 
 需要显式提供凭证时，可选用 `config`。要扮演 CAM 角色，可使用 `CHAIN 'sts'` 和 `ASSUME_ROLE_ARN`。也可通过 `CHAIN 'env;profile;cvm_role'` 指定凭证查找顺序。
-
-DuckDB 2.0.x 的修复在 `v2.0` 分支维护，每个 DuckDB 补丁版本单独构建发布包。
 
 ## 浏览器 WebAssembly
 
@@ -87,9 +127,11 @@ SELECT count(*) FROM 'cos://<bucket-name-appid>/events/*.parquet';
 
 ## 从源码构建
 
+[`v2.0-cyanoptera`](https://github.com/YimingQiao/duckdb-tencentcloud/tree/v2.0-cyanoptera) 分支维护 DuckDB 2.0.x。扩展二进制需与 DuckDB 的补丁版本匹配。
+
 支持 Linux（x86_64、ARM64）、macOS（x86_64、ARM64）和 Windows（x64、ARM64，MSVC，DuckDB 2.0）。
 
-在 Linux 和 macOS 上，安装 CMake、Ninja、C++ 工具链、libcurl、OpenSSL 和 Python 3.10 或更高版本，然后在仓库根目录运行：
+在 Linux 和 macOS 上，安装 CMake、Ninja、C++ 工具链、libcurl 7.68+、OpenSSL、libxml2 和 Python 3.10 或更高版本，然后在仓库根目录运行：
 
 ```sh
 git submodule update --init --recursive

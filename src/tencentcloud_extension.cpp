@@ -1,4 +1,5 @@
 #include "tencentcloud_extension.hpp"
+#include "tencentcloud_identity.hpp"
 #include "tencentcloud_credentials.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/config.hpp"
@@ -38,6 +39,10 @@ class TencentcloudLoadCallback : public ExtensionCallback {
 
 static void LoadTencentcloud(ExtensionLoader &loader) {
 	RegisterTencentSecret(loader);
+#ifndef __EMSCRIPTEN__
+	RegisterTencentDefaultIdentity(loader);
+	RegisterDiscovery(loader);
+#endif
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	ExtensionCallback::Register(config, make_shared_ptr<TencentcloudLoadCallback>());
 	RegisterCOSAlias(config);
