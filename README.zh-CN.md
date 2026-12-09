@@ -4,7 +4,7 @@
 
 `tencentcloud` 扩展让你在 DuckDB 中查看当前腾讯云身份、列出 COS 存储桶，以及浏览 TCLake 目录和表。配合 `httpfs`，DuckDB 还可以通过 `cos://` 路径读写 COS 对象。
 
-![DuckDB 终端演示当前身份、COS 存储桶和 TCLake 目录及表](docs/terminal-demo.gif)
+![DuckDB 终端演示当前身份、COS 存储桶和 TCLake 目录、schema、表及列](docs/terminal-demo.gif)
 
 *录屏使用 TPC-H 演示数据。使用支持资源发现的构建和已有的 TCCLI profile 即可运行这些查询。重新生成录屏可执行 `vhs docs/terminal-demo.tape`。 [MP4](docs/terminal-demo.mp4) · [VHS 脚本](docs/terminal-demo.tape)*
 

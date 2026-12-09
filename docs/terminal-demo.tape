@@ -5,7 +5,7 @@ Require python3
 
 Set Shell "bash"
 Set Columns 70
-Set Rows 62
+Set Rows 72
 Set FontSize 20
 Set FontFamily "Menlo, monospace"
 Set LineHeight 1.08
@@ -67,5 +67,13 @@ Enter
 Type "FROM tclake_tables('tpch', 'sf1')"
 Enter
 Type "ORDER BY table_name;"
+Enter
+Sleep 1000ms
+
+Type "SELECT table_format,"
+Enter
+Type "  list_transform(columns, lambda c: c.name) AS column_names"
+Enter
+Type "FROM tclake_table_info('tpch', 'sf1', 'nation');"
 Enter
 Sleep 4800ms

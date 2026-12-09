@@ -15,9 +15,9 @@ COS_APPID = os.environ.get("DEMO_COS_APPID", "1250000000")
 TABLES = ("customer", "lineitem", "nation", "orders", "part", "partsupp", "region", "supplier")
 
 
-def print_table(columns, rows):
-    # These response columns are all VARCHAR, as in the DuckDB discovery functions.
-    widths = [max(len(name), len("varchar"), *(len(row[i]) for row in rows)) + 2
+def print_table(columns, rows, types=None):
+    types = types or ["varchar"] * len(columns)
+    widths = [max(len(name), len(types[i]), *(len(row[i]) for row in rows)) + 2
               for i, name in enumerate(columns)]
 
     def border(left, join, right):
@@ -32,7 +32,7 @@ def print_table(columns, rows):
 
     border("┌", "┬", "┐")
     row(columns, WHITE, center=True)
-    row(["varchar"] * len(columns), MUTED, center=True)
+    row(types, MUTED, center=True)
     border("├", "┼", "┤")
     for values in rows:
         row(values, WHITE)
@@ -60,6 +60,11 @@ def main():
         "tclake_schemas": (("catalog_name", "schema_name", "region"),
                            [("tpch", schema, REGION) for schema in ("sf1", "sf10")]),
         "tclake_tables": (("schema_name", "table_name"), [("sf1", table) for table in TABLES]),
+        "tclake_table_info": (
+            ("table_format", "column_names"),
+            [("TCIceberg", "[n_nationkey, n_name, n_regionkey, n_comment]")],
+            ("varchar", "varchar[]"),
+        ),
     }
     shell_prompt = os.environ.get("DEMO_SHELL_PROMPT", "yiqiao@YIMINGQIAO-MC1 ~ %")
     # Remove the hidden setup line from the terminal buffer before recording.
