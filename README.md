@@ -4,7 +4,7 @@
 
 The `tencentcloud` extension lets you check your Tencent Cloud identity, list COS buckets, and browse TCLake catalogs and tables from DuckDB. With `httpfs`, DuckDB can also read and write COS objects using `cos://` paths.
 
-![DuckDB terminal demo showing the current identity, COS buckets, and TCLake catalogs, schemas, tables, and columns](docs/terminal-demo.gif)
+![DuckDB terminal demo showing the current identity, COS buckets, TCLake catalogs, schemas, and tables, and a table's columns and storage location](docs/terminal-demo.gif)
 
 *TPC-H demo data. Run these queries with a discovery-enabled build and a configured TCCLI profile. To regenerate the recording locally, run `vhs docs/terminal-demo.tape`. [MP4](docs/terminal-demo.mp4) · [VHS tape](docs/terminal-demo.tape)*
 
