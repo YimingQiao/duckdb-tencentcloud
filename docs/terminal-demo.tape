@@ -2,10 +2,11 @@
 Output docs/terminal-demo.gif
 Output docs/terminal-demo.mp4
 Require python3
+Require duckdb
 
 Set Shell "bash"
-Set Columns 70
-Set Rows 72
+Set Columns 96
+Set Rows 85
 Set FontSize 20
 Set FontFamily "Menlo, monospace"
 Set LineHeight 1.08
@@ -42,19 +43,17 @@ Type "LOAD tencentcloud;"
 Enter
 Sleep 500ms
 
-Type "SELECT type FROM tencentcloud_identity();"
+Type "FROM tencentcloud_identity();"
 Enter
 Sleep 850ms
 
-Type "SELECT name, region"
-Enter
 Type "FROM cos_buckets(region := 'ap-shanghai')"
 Enter
 Type "ORDER BY name;"
 Enter
 Sleep 1100ms
 
-Type "SELECT name, type FROM tclake_catalogs();"
+Type "FROM tclake_catalogs();"
 Enter
 Sleep 950ms
 
@@ -62,17 +61,13 @@ Type "FROM tclake_schemas('tpch') ORDER BY schema_name;"
 Enter
 Sleep 1000ms
 
-Type "SELECT schema_name, table_name"
-Enter
 Type "FROM tclake_tables('tpch', 'sf1')"
 Enter
 Type "ORDER BY table_name;"
 Enter
 Sleep 1000ms
 
-Type "SELECT table_format,"
-Enter
-Type "  list_transform(columns, lambda c: c.name) AS column_names"
+Type ".mode line"
 Enter
 Type "FROM tclake_table_info('tpch', 'sf1', 'nation');"
 Enter
