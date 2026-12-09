@@ -19,7 +19,7 @@ LOAD tencentcloud;
 
 ## 身份与资源发现
 
-以下函数需要支持资源发现的原生构建，并启用 `enable_external_access`。如果社区包还没有这些函数，可以[从源码构建](#从源码构建)，然后按路径加载生成的 `tencentcloud.duckdb_extension`。
+如果社区包还没有这些函数，可以[从源码构建](#从源码构建)，然后按路径加载生成的 `tencentcloud.duckdb_extension`。
 
 将 `tpch`、`sf1` 和 `nation` 换成自己账号下的名称。凭证配置见[身份认证](#身份认证)。
 
