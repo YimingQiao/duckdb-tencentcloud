@@ -199,15 +199,14 @@ FROM tclake_get_table_response('catalog', 'schema', 'table');
 ### DuckDB HTTP transport (DuckDB 2.0)
 
 ```sql
-SET tencentcloud_network_calls_via_duckdb = true;
 CALL enable_logging(['HTTP', 'TencentCloudAPI'], storage='memory');
 SELECT * FROM tclake_catalogs();
 ```
 
-This opt-in setting sends read-only DLC and STS discovery requests via
+By default, read-only DLC and STS discovery requests are sent via
 DuckDB's HTTP transport using the Tencent SDK's TC3 signing primitives.
 It honors DuckDB's proxy and CA settings, requires certificate verification,
 does not follow redirects, and retains the API layer's bounded retry policy.
-The existing SDK transport is the default. COS bucket discovery and
-credential refresh are unchanged. The HTTP log follows DuckDB's redaction
+Set `tencentcloud_network_calls_via_duckdb = false` to use the SDK
+transport instead. COS bucket discovery and credential refresh are unchanged. The HTTP log follows DuckDB's redaction
 settings; keep redaction enabled when working with credentials.

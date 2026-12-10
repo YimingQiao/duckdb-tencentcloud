@@ -172,7 +172,10 @@ class DiscoveryTests(unittest.TestCase):
 
     def execute(self, sql, **env):
         extension = str(EXTENSION).replace("'", "''")
-        prefix = f"SET home_directory='{self.folder}'; LOAD '{extension}'; "
+        extension_dir = os.environ.get("DUCKDB_EXTENSION_DIRECTORY", str(Path.home() / ".duckdb/extensions"))
+        prefix = (f"SET home_directory='{self.folder}'; SET extension_directories=['{extension_dir}']; "
+                  f"LOAD '{extension}'; LOAD httpfs; SET http_proxy='{self.env['HTTPS_PROXY']}'; "
+                  f"SET ca_cert_file='{self.folder / 'fixture.crt'}'; ")
         return subprocess.run([os.environ.get("DUCKDB_CLI", "duckdb"), "-init", os.devnull, "-unsigned",
                                "-batch", "-bail", "-csv", "-noheader", ":memory:", "-c", prefix + sql],
                               env={**self.env, **env}, capture_output=True, text=True, timeout=40)
@@ -385,10 +388,6 @@ class DiscoveryTests(unittest.TestCase):
     def test_duckdb_http_transport(self):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key",
                "TENCENTCLOUD_TOKEN": "fixture-token"}
-        extension_dir = os.environ.get("DUCKDB_EXTENSION_DIRECTORY", str(Path.home() / ".duckdb/extensions"))
-        prefix = (f"SET extension_directory='{extension_dir}'; LOAD httpfs; SET http_proxy='{self.env['HTTPS_PROXY']}'; "
-                  f"SET ca_cert_file='{self.folder / 'fixture.crt'}'; "
-                  "SET tencentcloud_network_calls_via_duckdb=true; ")
         self.server.mode = "retry_once"
         rows = self.run_sql(
             """CALL enable_logging(['HTTP','TencentCloudAPI'], storage='memory');
@@ -397,16 +396,26 @@ class DiscoveryTests(unittest.TestCase):
                FROM duckdb_logs_parsed('TencentCloudAPI');
                SELECT count(*) FROM duckdb_logs_parsed('HTTP');
                SELECT count(*) FROM duckdb_logs() WHERE message LIKE '%fixture-id%' OR message LIKE '%fixture-token%';
-               """, prefix=prefix, **env)
+               """, **env)
         self.assertEqual(rows[-4:], [["2"], ["3", "1"], ["3"], ["0"]])
         self.assertTrue(all(call[2] == "fixture-token" for call in self.server.calls))
         self.assertEqual([call[1]["Offset"] for call in self.server.calls], [0, 0, 1])
         self.server.calls.clear()
         self.server.mode = "denied"
-        result = self.execute(prefix + "FROM tencentcloud_identity();", **env)
+        result = self.execute("FROM tencentcloud_identity();", **env)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("AuthFailure.UnauthorizedOperation", result.stderr)
         self.assertEqual(len(self.server.calls), 1)
+
+        self.server.calls.clear()
+        self.server.mode = "ok"
+        rows = self.run_sql(
+            """SET tencentcloud_network_calls_via_duckdb=false;
+               CALL enable_logging(['HTTP','TencentCloudAPI'], storage='memory');
+               SELECT count(*) FROM tclake_catalogs();
+               SELECT count(*) FROM duckdb_logs_parsed('HTTP');
+               SELECT count(*) FROM duckdb_logs_parsed('TencentCloudAPI');""", **env)
+        self.assertEqual(rows[-3:], [["2"], ["0"], ["2"]])
 
     def test_catalog_navigation_validation_and_errors(self):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}

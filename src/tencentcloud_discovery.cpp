@@ -151,8 +151,8 @@ APIAttempt DuckDBRequest(ClientContext &context, DiscoveryClient &client, const 
 APIAttempt RequestOnce(ClientContext &context, DiscoveryClient &client, const char *action, const string &payload) {
 #ifdef TENCENTCLOUD_TYPED_KWARGS
 	Value via_duckdb;
-	if (context.TryGetCurrentSetting("tencentcloud_network_calls_via_duckdb", via_duckdb) &&
-	    !via_duckdb.IsNull() && via_duckdb.GetValue<bool>()) {
+	if (!context.TryGetCurrentSetting("tencentcloud_network_calls_via_duckdb", via_duckdb) ||
+	    via_duckdb.IsNull() || via_duckdb.GetValue<bool>()) {
 		return DuckDBRequest(context, client, action, payload);
 	}
 #endif
@@ -725,7 +725,7 @@ void RegisterDiscovery(ExtensionLoader &loader) {
 #ifdef TENCENTCLOUD_TYPED_KWARGS
 	DBConfig::GetConfig(loader.GetDatabaseInstance()).AddExtensionOption(
 	    "tencentcloud_network_calls_via_duckdb", "Route read-only DLC/STS discovery through DuckDB HTTP transport",
-	    LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	    LogicalType::BOOLEAN, Value::BOOLEAN(true));
 	loader.GetDatabaseInstance().GetLogManager().RegisterLogType(
 	    make_uniq<LogType>("TencentCloudAPI", LogLevel::LOG_INFO, TencentAPIType()));
 #endif
