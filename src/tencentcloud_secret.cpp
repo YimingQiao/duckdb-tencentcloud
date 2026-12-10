@@ -2,6 +2,10 @@
 #include "tencentcloud_sts.hpp"
 #include "tencentcloud_identity.hpp"
 #include <algorithm>
+#include <map>
+#ifndef __EMSCRIPTEN__
+#include "cos_buckets.hpp"
+#endif
 #include <ctime>
 #include "duckdb/main/settings.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -21,6 +25,29 @@ string ValidateTencentDNSLabel(const string &label, const string &key) {
 }
 
 #ifndef __EMSCRIPTEN__
+static constexpr const char *DEFAULT_TENCENT_REGION = "ap-guangzhou";
+
+static string InferTencentRegion(const TencentCredentials &credentials) {
+	try {
+		std::map<string, idx_t> counts;
+		for (const auto &row : ListCOSBuckets(credentials, "")) {
+			auto region = ValidateTencentDNSLabel(row[1].GetValue<string>(), "bucket region");
+			++counts[region];
+		}
+		string best = DEFAULT_TENCENT_REGION;
+		idx_t max_count = 0;
+		for (const auto &entry : counts) {
+			if (entry.second > max_count) {
+				best = entry.first;
+				max_count = entry.second;
+			}
+		}
+		return best;
+	} catch (const IOException &) {
+		return DEFAULT_TENCENT_REGION;
+	}
+}
+
 struct WebIdentityConfig {
 	TencentSTSOptions options;
 	string provider_id;
@@ -74,7 +101,7 @@ static TencentCredentials ResolveCredentials(ClientContext &context, string &cha
 			if (profile.empty()) {
 				profile = "default";
 			}
-			auto credentials = ReadTencentProfile(context, profile, optional_profile, region);
+			auto credentials = ReadTencentProfile(context, profile, optional_profile, region.empty() ? DEFAULT_TENCENT_REGION : region);
 			if (!credentials.id.empty()) {
 				chain = name;
 				return credentials;
@@ -225,7 +252,7 @@ static unique_ptr<KeyValueSecret> BuildCompatibleSecret(const CreateSecretInput 
 	return secret;
 }
 
-static unique_ptr<BaseSecret> CreateCOSConfigSecret(ClientContext &, CreateSecretInput &input) {
+static unique_ptr<BaseSecret> CreateCOSConfigSecret(ClientContext &context, CreateSecretInput &input) {
 	TencentCredentials credentials;
 	credentials.id = GetOption(input, "key_id");
 	credentials.key = GetOption(input, "secret");
@@ -238,11 +265,24 @@ static unique_ptr<BaseSecret> CreateCOSConfigSecret(ClientContext &, CreateSecre
 	if (input.type == "tencentcloud" && credentials.id.empty()) {
 		throw InvalidInputException("TYPE tencentcloud requires explicit credentials with PROVIDER config");
 	}
-	auto region = GetOption(input, "region");
-	if (input.type != "tencentcloud" || input.options.count("region")) {
-		ValidateTencentDNSLabel(region, "region");
+	auto scopes = ResolveScopes(input);
+	string region;
+#ifndef __EMSCRIPTEN__
+	if (input.type == "tencentcloud") {
+		region = ResolveRegion(context, input, FileSystem::GetEnvVariable("TCCLI_PROFILE"));
+		if (region.empty()) {
+			if (Settings::Get<EnableExternalAccessSetting>(context)) {
+				region = InferTencentRegion(credentials);
+			} else {
+				region = DEFAULT_TENCENT_REGION;
+			}
+		}
+	} else
+#endif
+	{
+		region = ValidateTencentDNSLabel(GetOption(input, "region"), "region");
 	}
-	return BuildCompatibleSecret(input, "config", region, credentials, ResolveScopes(input));
+	return BuildCompatibleSecret(input, "config", region, credentials, std::move(scopes));
 }
 
 #ifndef __EMSCRIPTEN__
@@ -303,7 +343,7 @@ unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &context, CreateSecretI
 		web.provider_id = GetOption(input, "oidc_provider_id", FileSystem::GetEnvVariable("TKE_PROVIDER_ID"));
 		web.token_file = GetOption(input, "web_identity_token_file", FileSystem::GetEnvVariable("TKE_WEB_IDENTITY_TOKEN_FILE"));
 		auto sts_region = FileSystem::GetEnvVariable("TKE_REGION");
-		web.options.region = GetOption(input, "sts_region", sts_region.empty() ? region : sts_region);
+		web.options.region = GetOption(input, "sts_region", sts_region.empty() ? (region.empty() ? DEFAULT_TENCENT_REGION : region) : sts_region);
 		web.options.session_name = GetOption(input, "session_name", "duckdb");
 	}
 	auto duration = input.options.find("duration_seconds");
@@ -316,7 +356,7 @@ unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &context, CreateSecretI
 	}
 	if (sts) {
 		sts_options.role_arn = GetOption(input, "assume_role_arn", FileSystem::GetEnvVariable("TENCENTCLOUD_ROLE_ARN"));
-		sts_options.region = region;
+		sts_options.region = region.empty() ? DEFAULT_TENCENT_REGION : region;
 		sts_options.session_name = GetOption(input, "session_name", "duckdb");
 		sts_options.external_id = GetOption(input, "external_id");
 		ValidateTencentSTSOptions(sts_options);
@@ -325,6 +365,9 @@ unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &context, CreateSecretI
 	} else {
 		credentials = ResolveCredentials(context, chain, profile, region, web);
 	}
+	if (region.empty()) {
+		region = InferTencentRegion(credentials);
+	}
 	auto secret = BuildCompatibleSecret(input, "tencentcloud", region, credentials, std::move(scopes));
 	auto &values = secret->secret_map;
 	if (refresh == "auto" || (refresh.empty() && chain != "env")) {
@@ -332,9 +375,7 @@ unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &context, CreateSecretI
 		// Keep retries on the identity source selected when this secret was created.
 		auto options = input.options;
 		options["chain"] = Value(chain);
-		if (!region.empty()) {
-			options["region"] = Value(region);
-		}
+		options["region"] = Value(region);
 		if (!sts && chain != "web_identity") {
 			for (const auto name : {"assume_role_arn", "session_name", "duration_seconds", "oidc_provider_id",
 			                       "web_identity_token_file", "sts_region"}) {
