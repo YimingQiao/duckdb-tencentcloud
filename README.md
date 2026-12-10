@@ -44,7 +44,7 @@ CREATE SECRET tc (
 FROM tencentcloud_identity(secret := 'tc');
 ```
 
-All six functions accept `secret` and `region` as optional named arguments.
+All discovery functions accept `secret` and `region` as optional named arguments.
 
 - `secret` selects a `TYPE tencentcloud` secret by name. By default the functions use the sole explicit secret or, if none exists, the default chain. Specify a name when there are several.
 - `region` overrides the identity's region for STS and TCLake. In `cos_buckets()` it filters the results by region. Omit it to list buckets across regions.
@@ -61,12 +61,14 @@ SET tencentcloud_use_internal_endpoint = true;
 
 ### Functions
 
+- `tclake_table_partitions(catalog, schema, table)` lists authoritative DMS partition records (name, values, location, InputFormat and SerDe). It requires DMS metadata permissions and never falls back to directory discovery.
+
 - `tencentcloud_identity()` calls STS `GetCallerIdentity` and returns `account_id`, `user_id`, `principal_id`, `arn`, `type`, and `request_id`.
 - `cos_buckets()` returns the full bucket `name` with its APPID suffix, `region`, and `created_at` (`TIMESTAMPTZ`). Use the name in `cos://<name>/` paths.
 - `tclake_catalogs()` lists top-level DLC catalogs in the selected region. It returns `catalog_id`, `name`, `type`, `region`, `created_at`, and `updated_at`. The timestamps are returned as text. [DescribeCatalogs](https://cloud.tencent.com/document/api/1342/138721)
 - `tclake_schemas(catalog)` returns `catalog_name`, `schema_name`, and `region` for visible schemas. [DescribeSchemaNamesPage](https://cloud.tencent.com/document/api/1342/138720)
 - `tclake_tables(catalog[, schema])` lists tables in one schema or across visible schemas. It returns `catalog_name`, `schema_name`, `table_name`, and `region`. [DescribeCatalogTableNamesPage](https://cloud.tencent.com/document/api/1342/138722)
-- `tclake_table_info(catalog, schema, table)` returns one metadata row with the table format, type, comment, `location`, `columns`, and `request_id`. `columns` is a list of structs with `name`, `type`, `type_text`, `comment`, `nullable`, and `is_primary_key`. `metadata_location` and `manifest_location` are populated when the service reports them. Reading table rows requires a separate scan. [DescribeCatalogTableInfo](https://cloud.tencent.com/document/api/1342/138724)
+- `tclake_table_info(catalog, schema, table)` returns one metadata row with the table format, type, comment, `location`, `columns`, and `request_id`. `columns` is a list of structs with `name`, `type`, `type_text`, `comment`, `nullable`, and `is_primary_key`. `metadata_location` and `manifest_location` are populated when the service reports them. It also exposes allowlisted Hive storage properties, identity partition keys and flags for unsupported SerDe/partition options. Arbitrary table properties are not returned. Reading table rows requires a separate scan. [DescribeCatalogTableInfo](https://cloud.tencent.com/document/api/1342/138724)
 
 ## Read and write COS objects
 

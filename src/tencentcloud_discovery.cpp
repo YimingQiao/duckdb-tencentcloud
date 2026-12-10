@@ -8,6 +8,7 @@
 #include "tencentcloud/core/CommonClient.h"
 #include "yyjson.hpp"
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/common/string_util.hpp"
 #include <cstdlib>
 
 namespace duckdb {
@@ -182,6 +183,24 @@ Value BooleanColumn(yyjson_val *object, const char *key) {
 	return yyjson_is_bool(field) ? Value::BOOLEAN(yyjson_get_bool(field)) : Value(LogicalType::BOOLEAN);
 }
 
+// Expose the Hive storage descriptor without returning arbitrary catalog
+// properties (which can include connection secrets).
+bool IsHiveProperty(const string &key) {
+	static const unordered_set<string> known = {
+	    "table-type", "table_type", "input-format", "output-format", "serde-lib", "provider",
+	    "spark.sql.sources.provider", "spark.sql.partitionProvider", "spark.sql.sources.schema.numPartCols",
+	    "spark.sql.sources.schema.numBuckets", "bucket-cols",
+	    "projection.enabled", "transactional", "transactional_properties", "storage_handler",
+	    "skip.header.line.count", "skip.footer.line.count", "write.format.default",
+	    "serde.parameter.separatorChar", "serde.parameter.quoteChar", "serde.parameter.escapeChar",
+	    "serde.parameter.field.delim", "serde.parameter.escape.delim", "serde.parameter.serialization.format",
+	    "serde.parameter.serialization.null.format", "serde.parameter.serialization.encoding",
+	    "serde.parameter.serialization.escape.crlf", "serde.parameter.serialization.last.column.takes.rest",
+	    "serde.parameter.use.null.for.invalid.data", "serde.parameter.timestamp.formats", "serde.parameter.path",
+	    "serde.parameter.ignore.malformed.json", "serde.parameter.case.insensitive"};
+	return known.count(key) > 0;
+}
+
 vector<vector<Value>> GetTableInfo(TencentCloud::CommonClient &client, const string &catalog, const string &schema,
                                    const string &name, const string &region) {
 	auto doc = CallAPI(client, "DescribeCatalogTableInfo", CatalogPayload(catalog, schema, name, optional_idx()));
@@ -211,9 +230,23 @@ vector<vector<Value>> GetTableInfo(TencentCloud::CommonClient &client, const str
 	Value location;
 	Value metadata_location;
 	Value manifest_location;
+	vector<Value> property_keys;
+	vector<Value> property_values;
+	unordered_set<string> seen_properties;
+	bool unsupported_serde_options = false;
 	for (idx_t i = 0; i < yyjson_arr_size(properties); ++i) {
 		auto property = yyjson_arr_get(properties, i);
 		auto key = JsonString(property, "Key");
+		if (IsHiveProperty(key)) {
+			auto value = StringColumn(property, "Value");
+			if (value.IsNull() || !seen_properties.insert(key).second) {
+				throw IOException("Invalid or duplicate Hive property in DescribeCatalogTableInfo (RequestId: %s)", request_id);
+			}
+			property_keys.emplace_back(key);
+			property_values.emplace_back(std::move(value));
+		} else if (StringUtil::StartsWith(key, "serde.parameter.")) {
+			unsupported_serde_options = true;
+		}
 		if (key == "location") {
 			location = StringColumn(property, "Value");
 		} else if (key == "metadata_location") {
@@ -222,13 +255,94 @@ vector<vector<Value>> GetTableInfo(TencentCloud::CommonClient &client, const str
 			manifest_location = StringColumn(property, "Value");
 		}
 	}
+	auto partitioning = yyjson_obj_get(table, "Partitioning");
+	if (partitioning && !yyjson_is_null(partitioning) && !yyjson_is_arr(partitioning)) {
+		throw IOException("Invalid partition metadata (RequestId: %s)", request_id);
+	}
+	vector<Value> partition_keys;
+	bool unsupported_partitioning = false;
+	unordered_set<string> seen_partition_keys;
+	for (idx_t i = 0; i < yyjson_arr_size(partitioning); ++i) {
+		auto entry = yyjson_arr_get(partitioning, i);
+		auto name = JsonString(yyjson_obj_get(entry, "IdentityPartitioning"), "FieldName");
+		if (JsonString(entry, "Strategy") != "identity" || name.empty() || !seen_partition_keys.insert(name).second) {
+			unsupported_partitioning = true;
+			continue;
+		}
+		partition_keys.emplace_back(name);
+	}
 	return {{Value(catalog), Value(schema), StringColumn(table, "Name"), Value(region),
 	         StringColumn(table, "TableFormat"), StringColumn(table, "TableType"), StringColumn(table, "Comment"),
 	         std::move(location), std::move(metadata_location), std::move(manifest_location),
-	         Value::LIST(column_type, std::move(column_values)), StringColumn(response, "RequestId")}};
+	         Value::LIST(column_type, std::move(column_values)), StringColumn(response, "RequestId"),
+	         Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, std::move(property_keys), std::move(property_values)),
+	         Value::LIST(LogicalType::VARCHAR, std::move(partition_keys)), Value::BOOLEAN(unsupported_partitioning),
+	         Value::BOOLEAN(unsupported_serde_options)}};
 }
 
-enum class Discovery { IDENTITY, BUCKETS, CATALOGS, SCHEMAS, TABLES, TABLE_INFO };
+string PartitionPayload(const string &catalog, const string &schema, const string &table, idx_t offset) {
+	std::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)> doc(yyjson_mut_doc_new(nullptr),
+	                                                                    yyjson_mut_doc_free);
+	auto object = doc ? yyjson_mut_obj(doc.get()) : nullptr;
+	if (!object || !yyjson_mut_obj_add_str(doc.get(), object, "DatasourceConnectionName", catalog.c_str()) ||
+	    !yyjson_mut_obj_add_str(doc.get(), object, "DatabaseName", schema.c_str()) ||
+	    !yyjson_mut_obj_add_str(doc.get(), object, "TableName", table.c_str()) ||
+	    !yyjson_mut_obj_add_uint(doc.get(), object, "Offset", offset) ||
+	    !yyjson_mut_obj_add_uint(doc.get(), object, "Limit", 100)) {
+		throw IOException("Could not construct DMS partition request");
+	}
+	yyjson_mut_doc_set_root(doc.get(), object);
+	std::unique_ptr<char, decltype(&std::free)> payload(yyjson_mut_write(doc.get(), 0, nullptr), std::free);
+	if (!payload) {
+		throw IOException("Could not encode DMS partition request");
+	}
+	return payload.get();
+}
+
+vector<vector<Value>> GetPartitions(TencentCloud::CommonClient &client, const string &catalog,
+                                   const string &schema, const string &table) {
+	vector<vector<Value>> rows;
+	unordered_set<string> seen;
+	while (true) {
+		auto doc = CallAPI(client, "DescribeDMSPartitions", PartitionPayload(catalog, schema, table, rows.size()));
+		auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
+		auto entries = yyjson_obj_get(response, "Partitions");
+		auto total = yyjson_obj_get(response, "Total");
+		auto count = yyjson_arr_size(entries);
+		auto request_id = JsonString(response, "RequestId");
+		if (!yyjson_is_uint(total) || (entries && !yyjson_is_arr(entries) && !yyjson_is_null(entries)) ||
+		    (count == 0 && rows.size() < yyjson_get_uint(total))) {
+			throw IOException("Invalid DMS partition page (RequestId: %s)", request_id);
+		}
+		for (idx_t i = 0; i < count; i++) {
+			auto partition = yyjson_arr_get(entries, i);
+			auto name = JsonString(partition, "Name");
+			auto sds = yyjson_obj_get(partition, "Sds");
+			auto values = yyjson_obj_get(partition, "Values");
+			if (name.empty() || !seen.insert(name).second || !yyjson_is_arr(values) ||
+			    JsonString(partition, "DatabaseName") != schema || JsonString(partition, "TableName") != table ||
+			    JsonString(sds, "Location").empty()) {
+				throw IOException("Invalid DMS partition metadata (RequestId: %s)", request_id);
+			}
+			vector<Value> partition_values;
+			for (idx_t j = 0; j < yyjson_arr_size(values); j++) {
+				auto value = yyjson_arr_get(values, j);
+				if (!yyjson_is_str(value)) {
+					throw IOException("Invalid DMS partition value (RequestId: %s)", request_id);
+				}
+				partition_values.emplace_back(yyjson_get_str(value));
+			}
+			rows.push_back({Value(name), Value::LIST(LogicalType::VARCHAR, std::move(partition_values)),
+			                StringColumn(sds, "Location"), StringColumn(sds, "InputFormat"),
+			                StringColumn(sds, "SerdeLib"), BooleanColumn(sds, "StoredAsSubDirectories")});
+		}
+		if (rows.size() >= yyjson_get_uint(total)) {
+			return rows;
+		}
+	}
+}
+
+enum class Discovery { IDENTITY, BUCKETS, CATALOGS, SCHEMAS, TABLES, TABLE_INFO, PARTITIONS };
 
 struct DiscoveryBindData : TableFunctionData {
 	string secret;
@@ -304,10 +418,14 @@ unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &
 	case Discovery::TABLES:
 		names = {"catalog_name", "schema_name", "table_name", "region"};
 		break;
+	case Discovery::PARTITIONS:
+		names = {"partition_name", "values", "location", "input_format", "serde_lib", "stored_as_subdirectories"};
+		break;
 	case Discovery::TABLE_INFO:
 		names = {"catalog_name",      "schema_name",       "table_name", "region",
 		         "table_format",      "table_type",        "comment",    "location",
-		         "metadata_location", "manifest_location", "columns",    "request_id"};
+		         "metadata_location", "manifest_location", "columns",    "request_id",
+		         "hive_properties", "partition_keys", "unsupported_partitioning", "unsupported_serde_options"};
 		break;
 	}
 	types.assign(names.size(), LogicalType::VARCHAR);
@@ -315,6 +433,13 @@ unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &
 		types.back() = LogicalType::TIMESTAMP_TZ;
 	} else if (kind == Discovery::TABLE_INFO) {
 		types[10] = LogicalType::LIST(CatalogColumnType());
+		types[12] = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
+		types[13] = LogicalType::LIST(LogicalType::VARCHAR);
+		types[14] = LogicalType::BOOLEAN;
+		types[15] = LogicalType::BOOLEAN;
+	} else if (kind == Discovery::PARTITIONS) {
+		types[1] = LogicalType::LIST(LogicalType::VARCHAR);
+		types[5] = LogicalType::BOOLEAN;
 	}
 	return std::move(data);
 }
@@ -324,6 +449,9 @@ vector<vector<Value>> BrowseCatalog(Discovery kind, const TencentCloudIdentity &
 	auto client = MakeClient("dlc", "2021-01-25", identity, internal_endpoint);
 	if (kind == Discovery::TABLE_INFO) {
 		return GetTableInfo(client, data.catalog, data.schema, data.table, identity.region);
+	}
+	if (kind == Discovery::PARTITIONS) {
+		return GetPartitions(client, data.catalog, data.schema, data.table);
 	}
 	auto schemas = data.schema.empty() ? ListCatalogNames(client, data.catalog, "") : vector<string> {data.schema};
 	vector<vector<Value>> rows;
@@ -411,5 +539,7 @@ void RegisterDiscovery(ExtensionLoader &loader) {
 	loader.RegisterFunction(tables);
 	loader.RegisterFunction(
 	    DiscoveryFunction<Discovery::TABLE_INFO>("tclake_table_info", {"catalog", "schema", "table"}));
+	loader.RegisterFunction(
+	    DiscoveryFunction<Discovery::PARTITIONS>("tclake_table_partitions", {"catalog", "schema", "table"}));
 }
 } // namespace duckdb
