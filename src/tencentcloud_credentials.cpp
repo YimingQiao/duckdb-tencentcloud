@@ -56,6 +56,17 @@ static TencentCredentials ParseCredentials(const string &body, bool instance_rol
 		credentials.id = ReadField(root, "secretId");
 		credentials.key = ReadField(root, "secretKey");
 		credentials.token = ReadField(root, "token");
+		auto expires = yyjson_obj_get(root, "expiresAt");
+		if (expires) {
+			if (!yyjson_is_int(expires) || yyjson_get_sint(expires) <= 0 ||
+			    yyjson_get_sint(expires) > (std::numeric_limits<int64_t>::max)() / 1000) {
+				throw InvalidInputException("Invalid tccli credential expiration");
+			}
+			credentials.expiration = yyjson_get_sint(expires);
+		}
+		if (credentials.expiration && credentials.expiration <= std::time(nullptr)) {
+			throw InvalidInputException("tccli profile credentials have expired; obtain fresh credentials for the profile");
+		}
 		if (!role.empty()) {
 			TencentSTSOptions options;
 			options.role_arn = role;
@@ -122,7 +133,10 @@ static string ReadProfileFile(ClientContext &context, const string &profile, con
 
 TencentCredentials ReadTencentProfile(ClientContext &context, const string &profile, bool allow_missing, const string &region) {
 	auto body = ReadProfileFile(context, profile, ".credential", allow_missing);
-	return body.empty() ? TencentCredentials() : ParseCredentials(body, false, region);
+	if (body.empty()) {
+		return {};
+	}
+	return ParseCredentials(body, false, region);
 }
 
 string ReadTencentWebIdentityToken(ClientContext &context, const string &path) {

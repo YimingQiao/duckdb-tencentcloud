@@ -33,6 +33,7 @@ class Fixture(BaseHTTPRequestHandler):
     errors = []
     web_identity = False
     token_path = None
+    profile_path = None
 
     def log_message(self, *_):
         pass
@@ -100,6 +101,12 @@ class Fixture(BaseHTTPRequestHandler):
             token = self.headers.get("X-Amz-Security-Token")
             # Simulate a revoked first token even though its recorded expiration is in the future.
             if token == "fixture-token-1":
+                if Fixture.profile_path is not None:
+                    replacement = Fixture.profile_path.with_suffix(".new")
+                    replacement.write_text(json.dumps({
+                        "secretId": "fixture-id-2", "secretKey": "fixture-key-2",
+                        "token": "fixture-token-2", "expiresAt": int(time.time()) + 1800}))
+                    replacement.replace(Fixture.profile_path)
                 self.reply(403, b"<Error><Code>ExpiredToken</Code></Error>")
                 return
             assert token == "fixture-token-2"
@@ -169,6 +176,21 @@ def main():
             assert result.stdout.splitlines()[-1] == "42", (name, result.stdout)
             assert Fixture.calls == 2, f"{name}: expected one initial request and one refresh, got {Fixture.calls}"
             print(f"{name}: SQL credentials and httpfs refresh passed")
+        Fixture.profile_path = profile / "rotating.credential"
+        Fixture.profile_path.write_text(json.dumps({
+            "secretId": "fixture-id-1", "secretKey": "fixture-key-1",
+            "token": "fixture-token-1", "expiresAt": int(time.time()) + 1800}))
+        Fixture.calls = 0
+        Fixture.errors = []
+        sql = common + ("CREATE SECRET rotating (TYPE cos, PROVIDER credential_chain, "
+                        "CHAIN 'profile', PROFILE 'rotating', REFRESH 'auto', ") + suffix
+        result = subprocess.run([cli, "-unsigned", "-bail", "-csv", "-noheader", "-c", sql],
+                                env=clean_env, text=True, capture_output=True, timeout=30)
+        assert not Fixture.errors, Fixture.errors
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines()[-1] == "42", result.stdout
+        assert Fixture.calls == 0, "profile reload must not call STS"
+        print("Rotated profile: SQL credentials and httpfs refresh passed")
     finally:
         server.shutdown()
         server.server_close()

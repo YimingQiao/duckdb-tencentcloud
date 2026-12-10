@@ -101,6 +101,8 @@ SELECT count(*) FROM 's3://<bucket-name-appid>/events/*.parquet';
 3. **TKE 工作负载身份**：将 ServiceAccount 绑定到受信任的 CAM 角色。扩展读取 TKE 注入的 OIDC 令牌，向 STS 申请临时凭证。
 4. **CVM 实例角色**：从实例元数据服务获取临时凭证。
 
+对于临时凭证，扩展会读取 profile 中的 `expiresAt`（如有），并把过期时间传递给 DuckDB。HTTPFS 刷新凭证时会重新读取 profile；已过期的凭证会明确报错。浏览器授权或 SSO 登录会话仍由登录方续期，扩展无需执行 tccli，也不会交换浏览器登录令牌。需要原生自动续期时，可使用 CAM 角色、CVM 实例角色或 TKE 工作负载身份。
+
 要指定唯一的凭证来源，可将 `CHAIN` 设为 `'env'`、`'profile'`、`'tke_oidc'` 或 `'cvm_role'`。TKE 需要 `TKE_REGION`、`TKE_PROVIDER_ID`、`TKE_ROLE_ARN` 和 `TKE_WEB_IDENTITY_TOKEN_FILE`。集群配置参见[腾讯云 Pod 使用 CAM 角色指南](https://cloud.tencent.com/document/product/457/137141)。
 
 仅允许内网访问的集群可设置 `TENCENTCLOUD_STS_ENDPOINT=sts.internal.tencentcloudapi.com`。

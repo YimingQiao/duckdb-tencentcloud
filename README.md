@@ -101,6 +101,8 @@ By default the provider checks these sources in order:
 3. **TKE workload identity** — associate the ServiceAccount with a trusted CAM role. The provider exchanges its projected OIDC token for temporary credentials through STS.
 4. **CVM instance role** — retrieves temporary credentials from the instance metadata service.
 
+For a profile with temporary credentials, the extension reads `expiresAt` when present and passes the expiration to DuckDB. A refreshed profile is re-read on an HTTPFS credential refresh. Expired credentials produce an explicit error. Browser authorization and SSO sessions must still be renewed by the login provider; the extension does not run tccli or exchange browser login tokens. For native automatic renewal, use a CAM role, CVM instance role or TKE workload identity.
+
 Set `CHAIN` to `'env'`, `'profile'`, `'tke_oidc'`, or `'cvm_role'` to select a single source. TKE requires `TKE_REGION`, `TKE_PROVIDER_ID`, `TKE_ROLE_ARN`, and `TKE_WEB_IDENTITY_TOKEN_FILE`. See the [TKE Pod identity guide](https://www.tencentcloud.com/document/product/457/85231) for cluster setup.
 
 For clusters with private network access only, set `TENCENTCLOUD_STS_ENDPOINT=sts.internal.tencentcloudapi.com`.
