@@ -80,6 +80,17 @@ class Service(BaseHTTPRequestHandler):
             offset = 0 if self.server.mode == "repeat" else payload["Offset"]
             self.reply({field: [{"Name": name} for name in names[offset:offset + 1]] or None,
                         "TotalCount": len(names), "RequestId": "names-ok"})
+        elif action == "DescribeDMSPartitions":
+            if self.server.mode == "denied":
+                self.reply({"Error": {"Code": "UnauthorizedOperation"}, "RequestId": "part-denied"})
+            else:
+                i = payload["Offset"]
+                self.reply({"Partitions": [{"Name": f"dt={i}", "DatabaseName": payload["DatabaseName"],
+                            "TableName": payload["TableName"], "Values": [str(i)],
+                            "Sds": {"Location": f"cosn://fixture/table/dt={i}", "InputFormat": "fixture-input",
+                                    "SerdeLib": "fixture-serde", "StoredAsSubDirectories": False,
+                                    "SerdeParams": [{"Key": "field.delim", "Value": "9"}]}}],
+                            "Total": 2, "RequestId": "parts-ok"})
         elif action == "DescribeCatalogTableInfo":
             if self.server.mode == "denied":
                 self.reply({"Error": {"Code": "UnauthorizedOperation"}, "RequestId": "table-denied"})
@@ -92,7 +103,8 @@ class Service(BaseHTTPRequestHandler):
                 self.reply({"Table": {"Name": payload["TableName"], "TableType": "Managed",
                                       "TableFormat": "Lance" if lance else "TCIceberg", "Columns": columns,
                                       "Properties": [{"Key": "location", "Value": "cosn://fixture/table"},
-                                                     storage_property]},
+                                                     storage_property, {"Key": "parquet.compression", "Value": "zstd"},
+                                                     {"Key": "field.delim", "Value": "9"}]},
                             "RequestId": "table-ok"})
         else:
             self.reply({"Error": {"Code": "UnexpectedAction"}}, status=400)
@@ -281,6 +293,26 @@ class DiscoveryTests(unittest.TestCase):
                                 ["Lance", "true", "manifest.lance", "0"]])
         self.assertEqual(self.server.calls[0][1], {"CatalogName": "catalog", "SchemaName": "sales",
                                                    "TableName": "orders"})
+
+    def test_hive_partition_and_writer_properties(self):
+        env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
+        rows = self.run_sql(
+            """SELECT hive_properties['parquet.compression'], hive_properties['field.delim']
+               FROM tclake_table_info('catalog', 'sales', 'orders');
+               SELECT partition_name, values[1], location, serde_properties['field.delim'],
+                      unsupported_serde_options
+               FROM tclake_table_partitions('catalog', 'sales', 'orders')
+               ORDER BY partition_name;""", **env)
+        self.assertEqual(rows, [["zstd", "9"],
+                                ["dt=0", "0", "cosn://fixture/table/dt=0", "9", "false"],
+                                ["dt=1", "1", "cosn://fixture/table/dt=1", "9", "false"]])
+        partition_calls = [call[1] for call in self.server.calls if call[0] == "DescribeDMSPartitions"]
+        self.assertEqual([x["Offset"] for x in partition_calls], [0, 1])
+        self.assertEqual(partition_calls[0]["DatasourceConnectionName"], "catalog")
+        self.server.mode = "denied"
+        result = self.execute("SELECT * FROM tclake_table_partitions('catalog','sales','orders');", **env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("UnauthorizedOperation", result.stderr)
 
     def test_catalog_navigation_validation_and_errors(self):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}

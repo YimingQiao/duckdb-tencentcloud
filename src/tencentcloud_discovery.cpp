@@ -192,6 +192,12 @@ bool IsHiveProperty(const string &key) {
 	    "spark.sql.sources.schema.numBuckets", "bucket-cols",
 	    "projection.enabled", "transactional", "transactional_properties", "storage_handler",
 	    "skip.header.line.count", "skip.footer.line.count", "write.format.default",
+	    "parquet.compression", "avro.output.codec", "write.compression", "write_compression",
+	    "compressionType", "compression_level",
+	    "separatorChar", "quoteChar", "escapeChar", "field.delim", "escape.delim", "serialization.format",
+	    "serialization.null.format", "serialization.encoding", "serialization.escape.crlf",
+	    "serialization.last.column.takes.rest", "use.null.for.invalid.data", "timestamp.formats",
+	    "ignore.malformed.json", "case.insensitive",
 	    "serde.parameter.separatorChar", "serde.parameter.quoteChar", "serde.parameter.escapeChar",
 	    "serde.parameter.field.delim", "serde.parameter.escape.delim", "serde.parameter.serialization.format",
 	    "serde.parameter.serialization.null.format", "serde.parameter.serialization.encoding",
@@ -332,9 +338,30 @@ vector<vector<Value>> GetPartitions(TencentCloud::CommonClient &client, const st
 				}
 				partition_values.emplace_back(yyjson_get_str(value));
 			}
+			vector<Value> serde_keys;
+			vector<Value> serde_values;
+			unordered_set<string> seen_serde;
+			bool unsupported = false;
+			auto serde = yyjson_obj_get(sds, "SerdeParams");
+			if (serde && !yyjson_is_null(serde) && !yyjson_is_arr(serde)) {
+				throw IOException("Invalid DMS partition SerDe parameters (RequestId: %s)", request_id);
+			}
+			for (idx_t j = 0; j < yyjson_arr_size(serde); j++) {
+				auto item = yyjson_arr_get(serde, j);
+				auto key = JsonString(item, "Key");
+				auto value = StringColumn(item, "Value");
+				if (!IsHiveProperty("serde.parameter." + key) || value.IsNull() || !seen_serde.insert(key).second) {
+					unsupported = true;
+					continue;
+				}
+				serde_keys.emplace_back(key);
+				serde_values.emplace_back(std::move(value));
+			}
 			rows.push_back({Value(name), Value::LIST(LogicalType::VARCHAR, std::move(partition_values)),
 			                StringColumn(sds, "Location"), StringColumn(sds, "InputFormat"),
-			                StringColumn(sds, "SerdeLib"), BooleanColumn(sds, "StoredAsSubDirectories")});
+			                StringColumn(sds, "SerdeLib"), BooleanColumn(sds, "StoredAsSubDirectories"),
+			                Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, std::move(serde_keys), std::move(serde_values)),
+			                Value::BOOLEAN(unsupported)});
 		}
 		if (rows.size() >= yyjson_get_uint(total)) {
 			return rows;
@@ -419,7 +446,7 @@ unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &
 		names = {"catalog_name", "schema_name", "table_name", "region"};
 		break;
 	case Discovery::PARTITIONS:
-		names = {"partition_name", "values", "location", "input_format", "serde_lib", "stored_as_subdirectories"};
+		names = {"partition_name", "values", "location", "input_format", "serde_lib", "stored_as_subdirectories", "serde_properties", "unsupported_serde_options"};
 		break;
 	case Discovery::TABLE_INFO:
 		names = {"catalog_name",      "schema_name",       "table_name", "region",
@@ -440,6 +467,8 @@ unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &
 	} else if (kind == Discovery::PARTITIONS) {
 		types[1] = LogicalType::LIST(LogicalType::VARCHAR);
 		types[5] = LogicalType::BOOLEAN;
+		types[6] = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
+		types[7] = LogicalType::BOOLEAN;
 	}
 	return std::move(data);
 }

@@ -61,7 +61,7 @@ SET tencentcloud_use_internal_endpoint = true;
 
 ### Functions
 
-- `tclake_table_partitions(catalog, schema, table)` lists authoritative DMS partition records (name, values, location, InputFormat and SerDe). It requires DMS metadata permissions and never falls back to directory discovery.
+- `tclake_table_partitions(catalog, schema, table)` lists authoritative DMS partition records (name, values, location, InputFormat, SerDe and allowlisted SerDe parameters). It requires DMS metadata permissions and never falls back to directory discovery. The table-info function also exposes allowlisted compression and text-format properties, including table-level overrides.
 
 - `tencentcloud_identity()` calls STS `GetCallerIdentity` and returns `account_id`, `user_id`, `principal_id`, `arn`, `type`, and `request_id`.
 - `cos_buckets()` returns the full bucket `name` with its APPID suffix, `region`, and `created_at` (`TIMESTAMPTZ`). Use the name in `cos://<name>/` paths.
