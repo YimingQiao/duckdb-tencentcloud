@@ -874,22 +874,22 @@ void RegisterDiscovery(ExtensionLoader &loader) {
 	    "tencentcloud_partition_page_parallelism", "Maximum concurrent fixed-size partition pages (1-8)",
 	    LogicalType::UBIGINT, Value::UBIGINT(1));
 	loader.RegisterFunction(
-	    DiscoveryFunction<Discovery::SCHEMA_RESPONSE>("tclake_get_schema_response", {"catalog", "schema"}));
+	    DiscoveryFunction<Discovery::SCHEMA_RESPONSE>("tc_get_schema_response", {"catalog", "schema"}));
 	loader.RegisterFunction(
-	    DiscoveryFunction<Discovery::TABLE_INFOS>("tclake_table_infos", {"catalog", "schema", "tables"}));
+	    DiscoveryFunction<Discovery::TABLE_INFOS>("tc_table_infos", {"catalog", "schema", "tables"}));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::IDENTITY>("tencentcloud_identity"));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::BUCKETS>("cos_buckets"));
-	loader.RegisterFunction(DiscoveryFunction<Discovery::CATALOGS>("tclake_catalogs"));
-	loader.RegisterFunction(DiscoveryFunction<Discovery::SCHEMAS>("tclake_schemas", {"catalog"}));
-	TableFunctionSet tables("tclake_tables");
-	tables.AddFunction(DiscoveryFunction<Discovery::TABLES>("tclake_tables", {"catalog"}));
-	tables.AddFunction(DiscoveryFunction<Discovery::TABLES>("tclake_tables", {"catalog", "schema"}));
+	loader.RegisterFunction(DiscoveryFunction<Discovery::CATALOGS>("tc_catalogs"));
+	loader.RegisterFunction(DiscoveryFunction<Discovery::SCHEMAS>("tc_schemas", {"catalog"}));
+	TableFunctionSet tables("tc_tables");
+	tables.AddFunction(DiscoveryFunction<Discovery::TABLES>("tc_tables", {"catalog"}));
+	tables.AddFunction(DiscoveryFunction<Discovery::TABLES>("tc_tables", {"catalog", "schema"}));
 	loader.RegisterFunction(tables);
 	loader.RegisterFunction(
-	    DiscoveryFunction<Discovery::TABLE_INFO>("tclake_table_info", {"catalog", "schema", "table"}));
+	    DiscoveryFunction<Discovery::TABLE_INFO>("tc_table_info", {"catalog", "schema", "table"}));
 	loader.RegisterFunction(
-	    DiscoveryFunction<Discovery::TABLE_RESPONSE>("tclake_get_table_response", {"catalog", "schema", "table"}));
+	    DiscoveryFunction<Discovery::TABLE_RESPONSE>("tc_get_table_response", {"catalog", "schema", "table"}));
 	loader.RegisterFunction(
-	    DiscoveryFunction<Discovery::PARTITIONS>("tclake_table_partitions", {"catalog", "schema", "table"}));
+	    DiscoveryFunction<Discovery::PARTITIONS>("tc_table_partitions", {"catalog", "schema", "table"}));
 }
 } // namespace duckdb

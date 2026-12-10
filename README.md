@@ -26,10 +26,10 @@ Replace `tpch`, `sf1`, and `nation` with names from your account. See [Authentic
 ```sql
 FROM tencentcloud_identity();
 FROM cos_buckets(region := 'ap-shanghai');
-FROM tclake_catalogs();
-FROM tclake_schemas('tpch');
-FROM tclake_tables('tpch', 'sf1');
-FROM tclake_table_info('tpch', 'sf1', 'nation');
+FROM tc_catalogs();
+FROM tc_schemas('tpch');
+FROM tc_tables('tpch', 'sf1');
+FROM tc_table_info('tpch', 'sf1', 'nation');
 ```
 
 DuckDB resolves the default credentials on the first query that needs them, caches them for the connection, and refreshes them when the expiry is known. Use `SET tencentcloud_default_credentials = false;` to disable the default chain for discovery.
@@ -61,14 +61,14 @@ SET tencentcloud_use_internal_endpoint = true;
 
 ### Functions
 
-- `tclake_table_partitions(catalog, schema, table)` lists authoritative DMS partition records (name, values, location, InputFormat, SerDe and allowlisted SerDe parameters). It requires DMS metadata permissions and never falls back to directory discovery. The table-info function also exposes allowlisted compression and text-format properties, including table-level overrides.
+- `tc_table_partitions(catalog, schema, table)` lists authoritative DMS partition records (name, values, location, InputFormat, SerDe and allowlisted SerDe parameters). It requires DMS metadata permissions and never falls back to directory discovery. The table-info function also exposes allowlisted compression and text-format properties, including table-level overrides.
 
 - `tencentcloud_identity()` calls STS `GetCallerIdentity` and returns `account_id`, `user_id`, `principal_id`, `arn`, `type`, and `request_id`.
 - `cos_buckets()` returns the full bucket `name` with its APPID suffix, `region`, and `created_at` (`TIMESTAMPTZ`). Use the name in `cos://<name>/` paths.
-- `tclake_catalogs()` lists top-level DLC catalogs in the selected region. It returns `catalog_id`, `name`, `type`, `region`, `created_at`, and `updated_at`. The timestamps are returned as text. [DescribeCatalogs](https://cloud.tencent.com/document/api/1342/138721)
-- `tclake_schemas(catalog)` returns `catalog_name`, `schema_name`, and `region` for visible schemas. [DescribeSchemaNamesPage](https://cloud.tencent.com/document/api/1342/138720)
-- `tclake_tables(catalog[, schema])` lists tables in one schema or across visible schemas. It returns `catalog_name`, `schema_name`, `table_name`, and `region`. [DescribeCatalogTableNamesPage](https://cloud.tencent.com/document/api/1342/138722)
-- `tclake_table_info(catalog, schema, table)` returns one metadata row with the table format, type, comment, `location`, `columns`, and `request_id`. `columns` is a list of structs with `name`, `type`, `type_text`, `comment`, `nullable`, and `is_primary_key`. `metadata_location` and `manifest_location` are populated when the service reports them. It also exposes allowlisted Hive storage properties, identity partition keys and flags for unsupported SerDe/partition options. Arbitrary table properties are not returned. Reading table rows requires a separate scan. [DescribeCatalogTableInfo](https://cloud.tencent.com/document/api/1342/138724)
+- `tc_catalogs()` lists top-level DLC catalogs in the selected region. It returns `catalog_id`, `name`, `type`, `region`, `created_at`, and `updated_at`. The timestamps are returned as text. [DescribeCatalogs](https://cloud.tencent.com/document/api/1342/138721)
+- `tc_schemas(catalog)` returns `catalog_name`, `schema_name`, and `region` for visible schemas. [DescribeSchemaNamesPage](https://cloud.tencent.com/document/api/1342/138720)
+- `tc_tables(catalog[, schema])` lists tables in one schema or across visible schemas. It returns `catalog_name`, `schema_name`, `table_name`, and `region`. [DescribeCatalogTableNamesPage](https://cloud.tencent.com/document/api/1342/138722)
+- `tc_table_info(catalog, schema, table)` returns one metadata row with the table format, type, comment, `location`, `columns`, and `request_id`. `columns` is a list of structs with `name`, `type`, `type_text`, `comment`, `nullable`, and `is_primary_key`. `metadata_location` and `manifest_location` are populated when the service reports them. It also exposes allowlisted Hive storage properties, identity partition keys and flags for unsupported SerDe/partition options. Arbitrary table properties are not returned. Reading table rows requires a separate scan. [DescribeCatalogTableInfo](https://cloud.tencent.com/document/api/1342/138724)
 
 ## Read and write COS objects
 
@@ -170,7 +170,7 @@ scripts/build_for_cli.sh v2.0.1
 
 ```sql
 CALL enable_logging('TencentCloudAPI', storage='memory');
-SELECT * FROM tclake_catalogs();
+SELECT * FROM tc_catalogs();
 SELECT operation, request_id, error_code, duration_ms, success,
        attempt, will_retry, retry_delay_ms
 FROM duckdb_logs_parsed('TencentCloudAPI');
@@ -193,14 +193,14 @@ function:
 
 ```sql
 SELECT json_extract(response, '$.Table.Properties')
-FROM tclake_get_table_response('catalog', 'schema', 'table');
+FROM tc_get_table_response('catalog', 'schema', 'table');
 ```
 
 ### DuckDB HTTP transport (DuckDB 2.0)
 
 ```sql
 CALL enable_logging(['HTTP', 'TencentCloudAPI'], storage='memory');
-SELECT * FROM tclake_catalogs();
+SELECT * FROM tc_catalogs();
 ```
 
 By default, read-only DLC and STS discovery requests are sent via
@@ -214,9 +214,9 @@ settings; keep redaction enabled when working with credentials.
 ### Concurrent metadata discovery
 
 ```sql
-SELECT * FROM tclake_get_schema_response('catalog', 'schema');
+SELECT * FROM tc_get_schema_response('catalog', 'schema');
 SELECT table_name, table_format
-FROM tclake_table_infos('catalog', 'schema', ['orders', 'customers']);
+FROM tc_table_infos('catalog', 'schema', ['orders', 'customers']);
 SET tencentcloud_table_info_parallelism = 4;
 SET tencentcloud_partition_page_parallelism = 4;
 ```

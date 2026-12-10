@@ -56,11 +56,11 @@ def main():
         "tencentcloud_identity": (("type",), [("CAMUser",)]),
         "cos_buckets": (("name", "region"),
                         [(f"tpch-{suffix}-{COS_APPID}", REGION) for suffix in ("data", "exports", "results")]),
-        "tclake_catalogs": (("name", "type"), [("tpch", "LAKEHOUSE")]),
-        "tclake_schemas": (("catalog_name", "schema_name", "region"),
+        "tc_catalogs": (("name", "type"), [("tpch", "LAKEHOUSE")]),
+        "tc_schemas": (("catalog_name", "schema_name", "region"),
                            [("tpch", schema, REGION) for schema in ("sf1", "sf10")]),
-        "tclake_tables": (("schema_name", "table_name"), [("sf1", table) for table in TABLES]),
-        "tclake_table_info": (
+        "tc_tables": (("schema_name", "table_name"), [("sf1", table) for table in TABLES]),
+        "tc_table_info": (
             ("table_format", "column_names", "location"),
             [("TCIceberg", "[n_nationkey, n_name, n_regionkey, n_comment]",
               f"cosn://tpch-data-{COS_APPID}/sf1/nation")],

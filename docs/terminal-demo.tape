@@ -54,17 +54,17 @@ Type "ORDER BY name;"
 Enter
 Sleep 1100ms
 
-Type "SELECT name, type FROM tclake_catalogs();"
+Type "SELECT name, type FROM tc_catalogs();"
 Enter
 Sleep 950ms
 
-Type "FROM tclake_schemas('tpch') ORDER BY schema_name;"
+Type "FROM tc_schemas('tpch') ORDER BY schema_name;"
 Enter
 Sleep 1000ms
 
 Type "SELECT schema_name, table_name"
 Enter
-Type "FROM tclake_tables('tpch', 'sf1')"
+Type "FROM tc_tables('tpch', 'sf1')"
 Enter
 Type "ORDER BY table_name;"
 Enter
@@ -74,6 +74,6 @@ Type "SELECT table_format,"
 Enter
 Type "  list_transform(columns, lambda c: c.name) AS column_names, location"
 Enter
-Type "FROM tclake_table_info('tpch', 'sf1', 'nation');"
+Type "FROM tc_table_info('tpch', 'sf1', 'nation');"
 Enter
 Sleep 4800ms
