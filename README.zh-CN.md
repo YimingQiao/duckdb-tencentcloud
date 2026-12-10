@@ -49,6 +49,8 @@ FROM tencentcloud_identity(secret := 'tc');
 - `secret` 指定 `TYPE tencentcloud` Secret 的名称。省略时使用唯一的显式 Secret，找不到时走默认凭证链。有多个时需指定名称。
 - `region` 覆盖 STS 和 TCLake 查询的地域。在 `cos_buckets()` 中，它按地域筛选，省略时列出所有地域的桶。
 
+`TYPE tencentcloud` Secret 可以不指定地域。如果获取凭证不依赖区域 STS 调用，`cos_buckets()` 在没有任何地域配置时也能执行。STS 身份查询和 catalog 发现仅在执行查询时要求地域；COS 存储 Secret 和需要地域的凭证交换仍在创建时要求地域。
+
 云端调用失败时，错误会包含服务端提供的错误码和请求 ID。
 
 ### 函数

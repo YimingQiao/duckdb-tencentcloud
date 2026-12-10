@@ -145,14 +145,13 @@ static string ResolveRegion(ClientContext &context, const CreateSecretInput &inp
 		if (region.empty()) {
 			region = ReadTencentProfileRegion(context, profile.empty() ? "default" : profile);
 		}
-		if (region.empty()) {
-			if (input.type == "tencentcloud") {
-				throw InvalidInputException("Tencent Cloud requires region: set REGION, TENCENTCLOUD_REGION or the tccli profile region");
-			}
+		if (region.empty() && input.type != "tencentcloud") {
 			throw InvalidInputException("Tencent COS requires region: set REGION, s3_region, TENCENTCLOUD_REGION or the tccli profile region");
 		}
 	}
-	ValidateTencentDNSLabel(region, "region");
+	if (!region.empty() || input.options.count("region")) {
+		ValidateTencentDNSLabel(region, "region");
+	}
 	return region;
 }
 
@@ -239,7 +238,10 @@ static unique_ptr<BaseSecret> CreateCOSConfigSecret(ClientContext &, CreateSecre
 	if (input.type == "tencentcloud" && credentials.id.empty()) {
 		throw InvalidInputException("TYPE tencentcloud requires explicit credentials with PROVIDER config");
 	}
-	auto region = ValidateTencentDNSLabel(GetOption(input, "region"), "region");
+	auto region = GetOption(input, "region");
+	if (input.type != "tencentcloud" || input.options.count("region")) {
+		ValidateTencentDNSLabel(region, "region");
+	}
 	return BuildCompatibleSecret(input, "config", region, credentials, ResolveScopes(input));
 }
 
@@ -330,7 +332,9 @@ unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &context, CreateSecretI
 		// Keep retries on the identity source selected when this secret was created.
 		auto options = input.options;
 		options["chain"] = Value(chain);
-		options["region"] = Value(region);
+		if (!region.empty()) {
+			options["region"] = Value(region);
+		}
 		if (!sts && chain != "web_identity") {
 			for (const auto name : {"assume_role_arn", "session_name", "duration_seconds", "oidc_provider_id",
 			                       "web_identity_token_file", "sts_region"}) {

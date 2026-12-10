@@ -796,6 +796,9 @@ template <Discovery kind>
 unique_ptr<GlobalTableFunctionState> InitDiscovery(ClientContext &context, TableFunctionInitInput &input) {
 	auto &data = input.bind_data->Cast<DiscoveryBindData>();
 	auto identity = ResolveTencentCloudIdentity(context, data.secret, data.region);
+	if (kind != Discovery::BUCKETS && identity.region.empty()) {
+		throw InvalidInputException("Tencent Cloud API requires region: specify region := '<region>', REGION in the secret, TENCENTCLOUD_REGION or the tccli profile region");
+	}
 	auto state = make_uniq<DiscoveryState>();
 	Value endpoint_setting;
 	const bool internal_endpoint = context.TryGetCurrentSetting(INTERNAL_ENDPOINT_SETTING, endpoint_setting) &&

@@ -49,6 +49,8 @@ All discovery functions accept `secret` and `region` as optional named arguments
 - `secret` selects a `TYPE tencentcloud` secret by name. By default the functions use the sole explicit secret or, if none exists, the default chain. Specify a name when there are several.
 - `region` overrides the identity's region for STS and TCLake. In `cos_buckets()` it filters the results by region. Omit it to list buckets across regions.
 
+A `TYPE tencentcloud` secret may omit the region. With credentials that do not require a regional STS call, `cos_buckets()` works without any configured region. STS identity and catalog discovery require a region at query time; COS storage secrets and regional credential exchanges still require a region when created.
+
 Service errors include the error code and request ID when available.
 
 In a Tencent Cloud VPC without public internet access, use the private API

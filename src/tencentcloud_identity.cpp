@@ -184,8 +184,8 @@ TencentCloudIdentity ResolveTencentCloudIdentity(ClientContext &context, const s
 	result.credentials.key = GetSecretString(resolved, "secret");
 	result.credentials.token = GetSecretString(resolved, "session_token");
 	result.region = region.empty() ? GetSecretString(resolved, "region") : region;
-	if (result.credentials.id.empty() || result.credentials.key.empty() || result.region.empty()) {
-		throw InvalidInputException("Tencent Cloud identity requires credentials and region");
+	if (result.credentials.id.empty() || result.credentials.key.empty()) {
+		throw InvalidInputException("Tencent Cloud identity requires credentials");
 	}
 	return result;
 }
