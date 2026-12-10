@@ -3,6 +3,7 @@
 #include "tencentcloud_identity.hpp"
 #include <algorithm>
 #include <map>
+#include <cstdio>
 #ifndef __EMSCRIPTEN__
 #include "cos_buckets.hpp"
 #endif
@@ -27,6 +28,11 @@ string ValidateTencentDNSLabel(const string &label, const string &key) {
 #ifndef __EMSCRIPTEN__
 static constexpr const char *DEFAULT_TENCENT_REGION = "ap-guangzhou";
 
+static string DefaultTencentRegion() {
+	std::fprintf(stderr, "Warning: No region configured. Defaulting to %s.\n", DEFAULT_TENCENT_REGION);
+	return DEFAULT_TENCENT_REGION;
+}
+
 static string InferTencentRegion(const TencentCredentials &credentials) {
 	try {
 		std::map<string, idx_t> counts;
@@ -42,9 +48,13 @@ static string InferTencentRegion(const TencentCredentials &credentials) {
 				max_count = entry.second;
 			}
 		}
+		if (max_count == 0) {
+			return DefaultTencentRegion();
+		}
+		std::fprintf(stderr, "Warning: No region configured. Using %s based on COS bucket distribution.\n", best.c_str());
 		return best;
 	} catch (const IOException &) {
-		return DEFAULT_TENCENT_REGION;
+		return DefaultTencentRegion();
 	}
 }
 
@@ -274,7 +284,7 @@ static unique_ptr<BaseSecret> CreateCOSConfigSecret(ClientContext &context, Crea
 			if (Settings::Get<EnableExternalAccessSetting>(context)) {
 				region = InferTencentRegion(credentials);
 			} else {
-				region = DEFAULT_TENCENT_REGION;
+				region = DefaultTencentRegion();
 			}
 		}
 	} else
