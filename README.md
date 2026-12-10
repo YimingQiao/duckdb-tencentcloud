@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Query your Tencent Cloud identity, COS buckets, and TCLake metadata from DuckDB. Use `httpfs` to read and write COS objects.
+Query your Tencent Cloud identity, object storage buckets, and TCLake metadata from DuckDB. Read and write object storage data using `httpfs`.
 
 ![DuckDB terminal demo](docs/terminal-demo.gif)
 
@@ -60,7 +60,7 @@ Service errors include the error code and request ID when available.
 - `tclake_tables(catalog[, schema])` lists tables in one schema or across visible schemas. It returns `catalog_name`, `schema_name`, `table_name`, and `region`. [DescribeCatalogTableNamesPage](https://cloud.tencent.com/document/api/1342/138722)
 - `tclake_table_info(catalog, schema, table)` returns one metadata row with the table format, type, comment, `location`, `columns`, and `request_id`. `columns` is a list of structs with `name`, `type`, `type_text`, `comment`, `nullable`, and `is_primary_key`. `metadata_location` and `manifest_location` are populated when the service reports them. Reading table rows requires a separate scan. [DescribeCatalogTableInfo](https://cloud.tencent.com/document/api/1342/138724)
 
-## Read and write COS objects
+## Read and write object storage data
 
 On DuckDB 2.0+, use `httpfs` and a `TYPE cos` secret. Replace `<bucket-name-appid>` with the full bucket name, including its APPID.
 
@@ -68,7 +68,7 @@ On DuckDB 2.0+, use `httpfs` and a `TYPE cos` secret. Replace `<bucket-name-appi
 INSTALL httpfs;
 LOAD httpfs;
 
-CREATE SECRET cos_data (
+CREATE SECRET storage_data (
     TYPE cos, PROVIDER credential_chain,
     REGION 'ap-guangzhou'
 );
@@ -81,10 +81,10 @@ To use a `cosn://` path from catalog metadata, add the matching `cosn://<bucket-
 
 ### DuckDB 1.5.x (Variegata)
 
-With DuckDB 1.5.5 or 1.5.6, use `s3://` and scope the secret to the COS bucket.
+With DuckDB 1.5.5 or 1.5.6, use `s3://` and scope the secret to the object storage bucket.
 
 ```sql
-CREATE SECRET cos_data (
+CREATE SECRET storage_data (
     TYPE cos, PROVIDER credential_chain,
     REGION 'ap-guangzhou',
     SCOPE 's3://<bucket-name-appid>/'
@@ -111,12 +111,12 @@ The `config` provider accepts explicit credentials. Use `CHAIN 'sts'` with `ASSU
 
 On DuckDB-Wasm 2.0.1 (exception-handling and threaded builds), the `config`
 provider supports authenticated reads through the browser HTTPFS implementation.
-Use temporary, least-privilege COS credentials and an explicit bucket scope:
+Use temporary, least-privilege object storage credentials and an explicit bucket scope:
 
 ```sql
 LOAD httpfs;
 LOAD tencentcloud;
-CREATE SECRET browser_cos (
+CREATE SECRET browser_storage (
     TYPE cos, PROVIDER config,
     REGION 'ap-guangzhou', KEY_ID '<temporary-id>',
     SECRET '<temporary-key>', SESSION_TOKEN '<temporary-token>',
@@ -129,8 +129,8 @@ The bucket must allow the browser origin and required HTTP headers in its CORS
 configuration. The browser cannot use native environment/profile discovery,
 instance metadata, or native STS requests; `credential_chain` reports an explicit
 unsupported-operation error instead of silently falling back to another identity.
-Do not expose long-lived COS keys in a web page. Check the community compatibility
-matrix before installing a published Wasm package. The 1.5.6 exception-handling
+Do not expose long-lived object storage keys in a web page. Check the community
+compatibility matrix before installing a published Wasm package. The 1.5.6 exception-handling
 build also works with an explicit `s3://` scope when compiled using the
 matching Emscripten 3.1.71 toolchain; the 2.0.1 builds use 6.0.9.
 

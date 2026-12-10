@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-在 DuckDB 中查询腾讯云身份、COS 存储桶和 TCLake 元数据，或使用 `httpfs` 读写 COS 对象。
+在 DuckDB 中查询腾讯云身份、对象存储桶和 TCLake 元数据，或使用 `httpfs` 读写对象存储数据。
 
 ![DuckDB 终端录屏](docs/terminal-demo.gif)
 
@@ -60,7 +60,7 @@ FROM tencentcloud_identity(secret := 'tc');
 - `tclake_tables(catalog[, schema])` 列出一个 schema 或所有可见 schema 中的表，返回 `catalog_name`、`schema_name`、`table_name` 和 `region`。[DescribeCatalogTableNamesPage](https://cloud.tencent.com/document/api/1342/138722)
 - `tclake_table_info(catalog, schema, table)` 返回一行表元数据，包括表格式、类型、注释、`location`、`columns` 和 `request_id`。`columns` 是结构体列表，字段为 `name`、`type`、`type_text`、`comment`、`nullable` 和 `is_primary_key`。`metadata_location` 和 `manifest_location` 取自服务端返回值。读取数据行需要相应的表扫描入口。[DescribeCatalogTableInfo](https://cloud.tencent.com/document/api/1342/138724)
 
-## 读写 COS 对象
+## 读写对象存储数据
 
 DuckDB 2.0 及以上用 `httpfs` 和 `TYPE cos` Secret 读写对象。路径中的 `<bucket-name-appid>` 是带 APPID 后缀的完整桶名。
 
@@ -68,7 +68,7 @@ DuckDB 2.0 及以上用 `httpfs` 和 `TYPE cos` Secret 读写对象。路径中�
 INSTALL httpfs;
 LOAD httpfs;
 
-CREATE SECRET cos_data (
+CREATE SECRET storage_data (
     TYPE cos, PROVIDER credential_chain,
     REGION 'ap-guangzhou'
 );
@@ -81,10 +81,10 @@ COPY (SELECT 42 AS id) TO 'cos://<bucket-name-appid>/output/sample.parquet' (FOR
 
 ### DuckDB 1.5.x（Variegata）
 
-DuckDB 1.5.5 和 1.5.6 使用 `s3://` 路径，并将 Secret 的范围限定到 COS 桶。
+DuckDB 1.5.5 和 1.5.6 使用 `s3://` 路径，并将 Secret 的范围限定到对象存储桶。
 
 ```sql
-CREATE SECRET cos_data (
+CREATE SECRET storage_data (
     TYPE cos, PROVIDER credential_chain,
     REGION 'ap-guangzhou',
     SCOPE 's3://<bucket-name-appid>/'
@@ -109,12 +109,12 @@ SELECT count(*) FROM 's3://<bucket-name-appid>/events/*.parquet';
 
 ## 浏览器 WebAssembly
 
-DuckDB-Wasm 2.0.1（异常处理及多线程构建）中的 `config` provider 可通过浏览器 HTTPFS 读取已认证的 COS 对象。请使用权限最小的临时凭证及明确的存储桶范围：
+DuckDB-Wasm 2.0.1（异常处理及多线程构建）中的 `config` provider 支持通过浏览器 HTTPFS 认证并读取对象存储数据。请使用权限最小的临时凭证及明确的存储桶范围：
 
 ```sql
 LOAD httpfs;
 LOAD tencentcloud;
-CREATE SECRET browser_cos (
+CREATE SECRET browser_storage (
     TYPE cos, PROVIDER config,
     REGION 'ap-guangzhou', KEY_ID '<temporary-id>',
     SECRET '<temporary-key>', SESSION_TOKEN '<temporary-token>',
@@ -123,7 +123,7 @@ CREATE SECRET browser_cos (
 SELECT count(*) FROM 'cos://<bucket-name-appid>/events/*.parquet';
 ```
 
-存储桶须配置允许浏览器来源及相应 HTTP 请求头的 CORS 规则。浏览器不能直接使用原生环境变量、tccli 配置、实例元数据及原生 STS 请求；调用 `credential_chain` 会明确报错，不会自动切换身份。不要将长期 COS 密钥暴露在网页中。安装 Wasm 发布包前请查看社区兼容性矩阵。1.5.6 的异常处理构建使用匹配的 Emscripten 3.1.71 编译时，也可以通过显式的 `s3://` 范围读取 COS；2.0.1 构建使用 6.0.9。
+存储桶须配置允许浏览器来源及相应 HTTP 请求头的 CORS 规则。浏览器不能直接使用原生环境变量、tccli 配置、实例元数据及原生 STS 请求；调用 `credential_chain` 会明确报错，不会自动切换身份。不要将长期对象存储密钥暴露在网页中。安装 Wasm 发布包前请查看社区兼容性矩阵。1.5.6 的异常处理构建使用匹配的 Emscripten 3.1.71 编译时，也可以通过显式的 `s3://` 范围读取对象存储数据；2.0.1 构建使用 6.0.9。
 
 ## 从源码构建
 
