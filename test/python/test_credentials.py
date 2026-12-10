@@ -252,6 +252,28 @@ class TencentSecretTests(unittest.TestCase):
             self.assertNotIn("fixture-key", result.stderr)
             self.assertIn("credential JSON", result.stderr)
 
+    def test_profile_expiration(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / ".tccli"
+            folder.mkdir()
+            profile = folder / "dev.credential"
+            credentials = {"secretId": "fixture-id", "secretKey": "fixture-key",
+                           "token": "fixture-token"}
+            prefix = "SET home_directory='" + root.replace("'", "''") + "'; "
+            sql = prefix + f"CREATE SECRET cos ({OPTIONS}, CHAIN 'profile', PROFILE 'dev'); "
+            profile.write_text(json.dumps({**credentials, "expiresAt": 4102444800}))
+            result = execute(sql + "SELECT secret_string FROM duckdb_secrets() WHERE name='cos';", {})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("expiration_epoch_ms=4102444800000", result.stdout)
+            self.assertNotIn("fixture-", result.stdout)
+            for expires in (1, "invalid", -1, 9223372036854775807):
+                with self.subTest(expires=expires):
+                    profile.write_text(json.dumps({**credentials, "expiresAt": expires}))
+                    result = execute(sql, {})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("expir", result.stderr.lower())
+                    self.assertNotIn("fixture-key", result.stderr)
+
     def test_default_chain(self):
         with tempfile.TemporaryDirectory() as root:
             folder = Path(root) / ".tccli"
