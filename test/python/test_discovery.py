@@ -314,6 +314,16 @@ class DiscoveryTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("UnauthorizedOperation", result.stderr)
 
+    def test_api_diagnostics_per_page(self):
+        env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
+        rows = self.run_sql(
+            """CALL enable_logging('TencentCloudAPI', storage='memory');
+               SELECT count(*) FROM tclake_table_partitions('catalog','sales','orders');
+               SELECT count(*), count(request_id), bool_and(success)
+               FROM duckdb_logs_parsed('TencentCloudAPI')
+               WHERE operation='DescribeDMSPartitions';""", **env)
+        self.assertEqual(rows[-2:], [["2"], ["2", "2", "true"]])
+
     def test_catalog_navigation_validation_and_errors(self):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
         for sql in ("FROM tclake_schemas(NULL);", "FROM tclake_tables('catalog', '');",

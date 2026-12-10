@@ -10,6 +10,12 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/string_util.hpp"
 #include <cstdlib>
+#include <chrono>
+#ifdef TENCENTCLOUD_TYPED_KWARGS
+#include "duckdb/logging/logger.hpp"
+#include "duckdb/logging/log_manager.hpp"
+#include "duckdb/main/database.hpp"
+#endif
 
 namespace duckdb {
 using namespace duckdb_yyjson;
@@ -46,7 +52,29 @@ TencentCloud::CommonClient MakeClient(const char *service, const char *version, 
 	return TencentCloud::CommonClient(service, version, credential, identity.region, profile);
 }
 
-JsonDocument CallAPI(TencentCloud::CommonClient &client, const char *action, const string &payload) {
+#ifdef TENCENTCLOUD_TYPED_KWARGS
+LogicalType TencentAPIType() {
+	return LogicalType::STRUCT({{"operation", LogicalType::VARCHAR}, {"request_id", LogicalType::VARCHAR},
+	                            {"error_code", LogicalType::VARCHAR}, {"duration_ms", LogicalType::DOUBLE},
+	                            {"success", LogicalType::BOOLEAN}});
+}
+
+void LogAPI(ClientContext &context, const string &action, const string &request, const string &error,
+            std::chrono::steady_clock::time_point start) {
+	auto &logger = Logger::Get(context);
+	if (!logger.ShouldLog("TencentCloudAPI", LogLevel::LOG_INFO)) return;
+	auto duration = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+	logger.WriteLog("TencentCloudAPI", LogLevel::LOG_INFO,
+	    Value::STRUCT({{"operation", Value(action)}, {"request_id", request.empty() ? Value(LogicalType::VARCHAR) : Value(request)},
+	                   {"error_code", error.empty() ? Value(LogicalType::VARCHAR) : Value(error)},
+	                   {"duration_ms", Value::DOUBLE(duration)}, {"success", Value::BOOLEAN(error.empty())}}).ToString());
+}
+#endif
+
+JsonDocument CallAPI(ClientContext &context, TencentCloud::CommonClient &client, const char *action, const string &payload) {
+#ifdef TENCENTCLOUD_TYPED_KWARGS
+	auto start_time = std::chrono::steady_clock::now();
+#endif
 	auto outcome = client.MakeRequestJson(action, payload);
 	string transport_error;
 	string body;
@@ -71,15 +99,21 @@ JsonDocument CallAPI(TencentCloud::CommonClient &client, const char *action, con
 			code = transport_error.empty() ? "InvalidResponse" : transport_error;
 		}
 		auto request = JsonString(response, "RequestId");
+#ifdef TENCENTCLOUD_TYPED_KWARGS
+		LogAPI(context, action, request, code, start_time);
+#endif
 		throw IOException("Tencent Cloud %s failed (%s, RequestId: %s)", action, code,
 		                  request.empty() ? "unavailable" : request);
 	}
+	#ifdef TENCENTCLOUD_TYPED_KWARGS
+	LogAPI(context, action, JsonString(response, "RequestId"), "", start_time);
+#endif
 	return document;
 }
 
-vector<vector<Value>> GetIdentity(const TencentCloudIdentity &identity, bool internal_endpoint) {
+vector<vector<Value>> GetIdentity(ClientContext &context, const TencentCloudIdentity &identity, bool internal_endpoint) {
 	auto client = MakeClient("sts", "2018-08-13", identity, internal_endpoint);
-	auto doc = CallAPI(client, "GetCallerIdentity", "{}");
+	auto doc = CallAPI(context, client, "GetCallerIdentity", "{}");
 	auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
 	auto account = StringColumn(response, "AccountId");
 	if (account.IsNull()) {
@@ -89,13 +123,13 @@ vector<vector<Value>> GetIdentity(const TencentCloudIdentity &identity, bool int
 	         StringColumn(response, "Arn"), StringColumn(response, "Type"), StringColumn(response, "RequestId")}};
 }
 
-vector<vector<Value>> ListCatalogs(const TencentCloudIdentity &identity, bool internal_endpoint) {
+vector<vector<Value>> ListCatalogs(ClientContext &context, const TencentCloudIdentity &identity, bool internal_endpoint) {
 	auto client = MakeClient("dlc", "2021-01-25", identity, internal_endpoint);
 	vector<vector<Value>> rows;
 	unordered_set<string> seen_ids;
 	while (true) {
 		auto payload = "{\"Limit\":100,\"Offset\":" + std::to_string(rows.size()) + "}";
-		auto doc = CallAPI(client, "DescribeCatalogs", payload);
+		auto doc = CallAPI(context, client, "DescribeCatalogs", payload);
 		auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
 		auto catalogs = yyjson_obj_get(response, "Catalogs");
 		auto total = yyjson_obj_get(response, "Total");
@@ -140,13 +174,13 @@ string CatalogPayload(const string &catalog, const string &schema, const string 
 	return payload.get();
 }
 
-vector<string> ListCatalogNames(TencentCloud::CommonClient &client, const string &catalog, const string &schema) {
+vector<string> ListCatalogNames(ClientContext &context, TencentCloud::CommonClient &client, const string &catalog, const string &schema) {
 	auto action = schema.empty() ? "DescribeSchemaNamesPage" : "DescribeCatalogTableNamesPage";
 	auto field = schema.empty() ? "SchemaNames" : "TableNames";
 	vector<string> names;
 	unordered_set<string> seen_names;
 	while (true) {
-		auto doc = CallAPI(client, action, CatalogPayload(catalog, schema, "", optional_idx(names.size())));
+		auto doc = CallAPI(context, client, action, CatalogPayload(catalog, schema, "", optional_idx(names.size())));
 		auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
 		auto entries = yyjson_obj_get(response, field);
 		auto total = yyjson_obj_get(response, "TotalCount");
@@ -207,9 +241,9 @@ bool IsHiveProperty(const string &key) {
 	return known.count(key) > 0;
 }
 
-vector<vector<Value>> GetTableInfo(TencentCloud::CommonClient &client, const string &catalog, const string &schema,
+vector<vector<Value>> GetTableInfo(ClientContext &context, TencentCloud::CommonClient &client, const string &catalog, const string &schema,
                                    const string &name, const string &region) {
-	auto doc = CallAPI(client, "DescribeCatalogTableInfo", CatalogPayload(catalog, schema, name, optional_idx()));
+	auto doc = CallAPI(context, client, "DescribeCatalogTableInfo", CatalogPayload(catalog, schema, name, optional_idx()));
 	auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
 	auto table = yyjson_obj_get(response, "Table");
 	auto columns = yyjson_obj_get(table, "Columns");
@@ -305,12 +339,12 @@ string PartitionPayload(const string &catalog, const string &schema, const strin
 	return payload.get();
 }
 
-vector<vector<Value>> GetPartitions(TencentCloud::CommonClient &client, const string &catalog,
+vector<vector<Value>> GetPartitions(ClientContext &context, TencentCloud::CommonClient &client, const string &catalog,
                                    const string &schema, const string &table) {
 	vector<vector<Value>> rows;
 	unordered_set<string> seen;
 	while (true) {
-		auto doc = CallAPI(client, "DescribeDMSPartitions", PartitionPayload(catalog, schema, table, rows.size()));
+		auto doc = CallAPI(context, client, "DescribeDMSPartitions", PartitionPayload(catalog, schema, table, rows.size()));
 		auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
 		auto entries = yyjson_obj_get(response, "Partitions");
 		auto total = yyjson_obj_get(response, "Total");
@@ -473,23 +507,23 @@ unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &
 	return std::move(data);
 }
 
-vector<vector<Value>> BrowseCatalog(Discovery kind, const TencentCloudIdentity &identity,
+vector<vector<Value>> BrowseCatalog(ClientContext &context, Discovery kind, const TencentCloudIdentity &identity,
                                     const DiscoveryBindData &data, bool internal_endpoint) {
 	auto client = MakeClient("dlc", "2021-01-25", identity, internal_endpoint);
 	if (kind == Discovery::TABLE_INFO) {
-		return GetTableInfo(client, data.catalog, data.schema, data.table, identity.region);
+		return GetTableInfo(context, client, data.catalog, data.schema, data.table, identity.region);
 	}
 	if (kind == Discovery::PARTITIONS) {
-		return GetPartitions(client, data.catalog, data.schema, data.table);
+		return GetPartitions(context, client, data.catalog, data.schema, data.table);
 	}
-	auto schemas = data.schema.empty() ? ListCatalogNames(client, data.catalog, "") : vector<string> {data.schema};
+	auto schemas = data.schema.empty() ? ListCatalogNames(context, client, data.catalog, "") : vector<string> {data.schema};
 	vector<vector<Value>> rows;
 	for (const auto &schema : schemas) {
 		if (kind == Discovery::SCHEMAS) {
 			rows.push_back({Value(data.catalog), Value(schema), Value(identity.region)});
 			continue;
 		}
-		for (const auto &table : ListCatalogNames(client, data.catalog, schema)) {
+		for (const auto &table : ListCatalogNames(context, client, data.catalog, schema)) {
 			rows.push_back({Value(data.catalog), Value(schema), Value(table), Value(identity.region)});
 		}
 	}
@@ -505,13 +539,13 @@ unique_ptr<GlobalTableFunctionState> InitDiscovery(ClientContext &context, Table
 	const bool internal_endpoint = context.TryGetCurrentSetting(INTERNAL_ENDPOINT_SETTING, endpoint_setting) &&
 	                               !endpoint_setting.IsNull() && endpoint_setting.GetValue<bool>();
 	if (kind == Discovery::IDENTITY) {
-		state->rows = GetIdentity(identity, internal_endpoint);
+		state->rows = GetIdentity(context, identity, internal_endpoint);
 	} else if (kind == Discovery::BUCKETS) {
 		state->rows = ListCOSBuckets(identity.credentials, data.region);
 	} else if (kind == Discovery::CATALOGS) {
-		state->rows = ListCatalogs(identity, internal_endpoint);
+		state->rows = ListCatalogs(context, identity, internal_endpoint);
 	} else {
-		state->rows = BrowseCatalog(kind, identity, data, internal_endpoint);
+		state->rows = BrowseCatalog(context, kind, identity, data, internal_endpoint);
 	}
 	return std::move(state);
 }
@@ -555,6 +589,10 @@ TableFunction DiscoveryFunction(const char *name, std::initializer_list<const ch
 } // namespace
 
 void RegisterDiscovery(ExtensionLoader &loader) {
+#ifdef TENCENTCLOUD_TYPED_KWARGS
+	loader.GetDatabaseInstance().GetLogManager().RegisterLogType(
+	    make_uniq<LogType>("TencentCloudAPI", LogLevel::LOG_INFO, TencentAPIType()));
+#endif
 	DBConfig::GetConfig(loader.GetDatabaseInstance()).AddExtensionOption(
 	    INTERNAL_ENDPOINT_SETTING, "Use Tencent Cloud private API endpoints for identity and catalog discovery",
 	    LogicalType::BOOLEAN, Value::BOOLEAN(false));

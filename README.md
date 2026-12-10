@@ -165,3 +165,16 @@ git submodule update --init --recursive
 git -C duckdb checkout v2.0.1
 scripts/build_for_cli.sh v2.0.1
 ```
+
+### API diagnostics (DuckDB 2.0)
+
+```sql
+CALL enable_logging('TencentCloudAPI', storage='memory');
+SELECT * FROM tclake_catalogs();
+SELECT operation, request_id, error_code, duration_ms, success
+FROM duckdb_logs_parsed('TencentCloudAPI');
+```
+
+This records each DLC or STS discovery API call, including individual
+pagination requests. It does not log credentials, payloads or SDK-internal
+HTTP retry attempts.
