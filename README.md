@@ -182,3 +182,32 @@ and service errors use bounded exponential backoff. Authorization and
 validation failures are not retried. Set `tencentcloud_api_max_retries`
 (default 2, range 0–5) to change the retry limit. The log does not contain
 credentials or request bodies.
+
+### Raw catalog metadata
+
+The catalog, schema, table and partition discovery functions expose a
+`response` column containing the unmodified service object as JSON text
+(the schema and table name-list APIs return only their listing entries).
+For tables with metadata that cannot be normalized, use a direct response
+function:
+
+```sql
+SELECT json_extract(response, '$.Table.Properties')
+FROM tclake_get_table_response('catalog', 'schema', 'table');
+```
+
+### DuckDB HTTP transport (DuckDB 2.0)
+
+```sql
+SET tencentcloud_network_calls_via_duckdb = true;
+CALL enable_logging(['HTTP', 'TencentCloudAPI'], storage='memory');
+SELECT * FROM tclake_catalogs();
+```
+
+This opt-in setting sends read-only DLC and STS discovery requests via
+DuckDB's HTTP transport using the Tencent SDK's TC3 signing primitives.
+It honors DuckDB's proxy and CA settings, requires certificate verification,
+does not follow redirects, and retains the API layer's bounded retry policy.
+The existing SDK transport is the default. COS bucket discovery and
+credential refresh are unchanged. The HTTP log follows DuckDB's redaction
+settings; keep redaction enabled when working with credentials.

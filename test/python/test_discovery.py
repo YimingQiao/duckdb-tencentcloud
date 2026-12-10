@@ -103,6 +103,8 @@ class Service(BaseHTTPRequestHandler):
                 lance = payload["TableName"] == "lance"
                 columns = [{"Name": "id", "Type": "integer", "TypeText": "int", "Comment": "",
                             "Nullable": False, "IsPrimaryKey": True}] if not lance else []
+                if self.server.mode == "bad_metadata":
+                    columns = [{"Type": "unsupported"}]
                 storage_property = {"Key": "lance.manifest-location" if lance else "metadata_location",
                                     "Value": "manifest.lance" if lance else "cosn://fixture/metadata.json"}
                 self.reply({"Table": {"Name": payload["TableName"], "TableType": "Managed",
@@ -354,6 +356,54 @@ class DiscoveryTests(unittest.TestCase):
         self.server.calls.clear()
         self.server.mode = "denied"
         result = self.execute("FROM tencentcloud_identity();", **env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("AuthFailure.UnauthorizedOperation", result.stderr)
+        self.assertEqual(len(self.server.calls), 1)
+
+    def test_raw_metadata(self):
+        env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
+        rows = self.run_sql(
+            """SELECT json_extract_string(response, '$.Name') FROM tclake_catalogs() ORDER BY name;
+               SELECT json_extract_string(response, '$.Table.Properties[2].Value')
+               FROM tclake_table_info('catalog','sales','orders');
+               SELECT json_extract_string(response, '$.Sds.Location')
+               FROM tclake_table_partitions('catalog','sales','orders') ORDER BY partition_name;""", **env)
+        self.assertEqual(rows, [["catalog-0"], ["catalog-1"], ["zstd"],
+                                ["cosn://fixture/table/dt=0"], ["cosn://fixture/table/dt=1"]])
+        rows = self.run_sql(
+            """SELECT json_extract_string(response,'$.Name') FROM tclake_schemas('catalog') ORDER BY schema_name;
+               SELECT json_extract_string(response,'$.Name') FROM tclake_tables('catalog','sales') ORDER BY table_name;""", **env)
+        self.assertEqual(rows, [["default"], ["sales"], ["nation"], ["orders"]])
+        self.server.mode = "bad_metadata"
+        result = self.execute("FROM tclake_table_info('catalog','sales','orders');", **env)
+        self.assertNotEqual(result.returncode, 0)
+        rows = self.run_sql(
+            """SELECT json_extract_string(response,'$.Table.Columns[0].Type')
+               FROM tclake_get_table_response('catalog','sales','orders');""", **env)
+        self.assertEqual(rows, [["unsupported"]])
+
+    def test_duckdb_http_transport(self):
+        env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key",
+               "TENCENTCLOUD_TOKEN": "fixture-token"}
+        extension_dir = os.environ.get("DUCKDB_EXTENSION_DIRECTORY", str(Path.home() / ".duckdb/extensions"))
+        prefix = (f"SET extension_directory='{extension_dir}'; LOAD httpfs; SET http_proxy='{self.env['HTTPS_PROXY']}'; "
+                  f"SET ca_cert_file='{self.folder / 'fixture.crt'}'; "
+                  "SET tencentcloud_network_calls_via_duckdb=true; ")
+        self.server.mode = "retry_once"
+        rows = self.run_sql(
+            """CALL enable_logging(['HTTP','TencentCloudAPI'], storage='memory');
+               SELECT count(*) FROM tclake_catalogs();
+               SELECT count(*), count(*) FILTER (WHERE will_retry)
+               FROM duckdb_logs_parsed('TencentCloudAPI');
+               SELECT count(*) FROM duckdb_logs_parsed('HTTP');
+               SELECT count(*) FROM duckdb_logs() WHERE message LIKE '%fixture-id%' OR message LIKE '%fixture-token%';
+               """, prefix=prefix, **env)
+        self.assertEqual(rows[-4:], [["2"], ["3", "1"], ["3"], ["0"]])
+        self.assertTrue(all(call[2] == "fixture-token" for call in self.server.calls))
+        self.assertEqual([call[1]["Offset"] for call in self.server.calls], [0, 0, 1])
+        self.server.calls.clear()
+        self.server.mode = "denied"
+        result = self.execute(prefix + "FROM tencentcloud_identity();", **env)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("AuthFailure.UnauthorizedOperation", result.stderr)
         self.assertEqual(len(self.server.calls), 1)
