@@ -171,10 +171,14 @@ scripts/build_for_cli.sh v2.0.1
 ```sql
 CALL enable_logging('TencentCloudAPI', storage='memory');
 SELECT * FROM tclake_catalogs();
-SELECT operation, request_id, error_code, duration_ms, success
+SELECT operation, request_id, error_code, duration_ms, success,
+       attempt, will_retry, retry_delay_ms
 FROM duckdb_logs_parsed('TencentCloudAPI');
 ```
 
-This records each DLC or STS discovery API call, including individual
-pagination requests. It does not log credentials, payloads or SDK-internal
-HTTP retry attempts.
+This records each HTTP attempt for a read-only DLC or STS discovery request,
+including separate pagination requests. Transient network errors, throttling
+and service errors use bounded exponential backoff. Authorization and
+validation failures are not retried. Set `tencentcloud_api_max_retries`
+(default 2, range 0–5) to change the retry limit. The log does not contain
+credentials or request bodies.

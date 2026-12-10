@@ -11,6 +11,7 @@
 #include "duckdb/common/string_util.hpp"
 #include <cstdlib>
 #include <chrono>
+#include <thread>
 #ifdef TENCENTCLOUD_TYPED_KWARGS
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/logging/log_manager.hpp"
@@ -33,6 +34,7 @@ Value StringColumn(yyjson_val *object, const char *key) {
 	return yyjson_is_str(field) ? Value(yyjson_get_str(field)) : Value();
 }
 
+constexpr const char *API_RETRIES_SETTING = "tencentcloud_api_max_retries";
 constexpr const char *INTERNAL_ENDPOINT_SETTING = "tencentcloud_use_internal_endpoint";
 
 TencentCloud::CommonClient MakeClient(const char *service, const char *version, const TencentCloudIdentity &identity,
@@ -56,59 +58,93 @@ TencentCloud::CommonClient MakeClient(const char *service, const char *version, 
 LogicalType TencentAPIType() {
 	return LogicalType::STRUCT({{"operation", LogicalType::VARCHAR}, {"request_id", LogicalType::VARCHAR},
 	                            {"error_code", LogicalType::VARCHAR}, {"duration_ms", LogicalType::DOUBLE},
-	                            {"success", LogicalType::BOOLEAN}});
+	                            {"success", LogicalType::BOOLEAN}, {"attempt", LogicalType::UBIGINT},
+	                            {"will_retry", LogicalType::BOOLEAN}, {"retry_delay_ms", LogicalType::UBIGINT}});
 }
 
 void LogAPI(ClientContext &context, const string &action, const string &request, const string &error,
-            std::chrono::steady_clock::time_point start) {
+            std::chrono::steady_clock::time_point start, idx_t attempt, idx_t retry_delay) {
 	auto &logger = Logger::Get(context);
 	if (!logger.ShouldLog("TencentCloudAPI", LogLevel::LOG_INFO)) return;
 	auto duration = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 	logger.WriteLog("TencentCloudAPI", LogLevel::LOG_INFO,
 	    Value::STRUCT({{"operation", Value(action)}, {"request_id", request.empty() ? Value(LogicalType::VARCHAR) : Value(request)},
 	                   {"error_code", error.empty() ? Value(LogicalType::VARCHAR) : Value(error)},
-	                   {"duration_ms", Value::DOUBLE(duration)}, {"success", Value::BOOLEAN(error.empty())}}).ToString());
+	                   {"duration_ms", Value::DOUBLE(duration)}, {"success", Value::BOOLEAN(error.empty())},
+	                   {"attempt", Value::UBIGINT(attempt)}, {"will_retry", Value::BOOLEAN(retry_delay != 0)},
+	                   {"retry_delay_ms", Value::UBIGINT(retry_delay)}}).ToString());
 }
 #endif
 
+// CommonClient makes a single synchronous HTTP request. Retry only these
+// read-only discovery operations, never a permission or validation failure.
+bool RetryableAPIError(const string &code, const string &message) {
+	if (code == "NetworkError" || code == "InternalError" ||
+	    StringUtil::StartsWith(code, "InternalError.") || code == "RequestLimitExceeded" ||
+	    StringUtil::StartsWith(code, "RequestLimitExceeded.") || code == "RequestTimeout") {
+		return true;
+	}
+	// SDK non-200 responses include the HTTP status. Do not retry arbitrary 4xx
+	// responses or override an explicit service error code.
+	return code == "ServiceNetworkError" &&
+	       (StringUtil::StartsWith(message, "status=429,") ||
+	        StringUtil::StartsWith(message, "status=500,") ||
+	        StringUtil::StartsWith(message, "status=502,") ||
+	        StringUtil::StartsWith(message, "status=503,") ||
+	        StringUtil::StartsWith(message, "status=504,"));
+}
+
 JsonDocument CallAPI(ClientContext &context, TencentCloud::CommonClient &client, const char *action, const string &payload) {
-#ifdef TENCENTCLOUD_TYPED_KWARGS
-	auto start_time = std::chrono::steady_clock::now();
-#endif
-	auto outcome = client.MakeRequestJson(action, payload);
-	string transport_error;
-	string body;
-	if (outcome.IsSuccess()) {
-		body = outcome.GetResult().Body();
-	} else {
-		auto error = outcome.GetError();
-		transport_error = error.GetErrorCode();
-		// The SDK includes the response body in ServiceNetworkError for non-200 responses.
-		auto message = error.GetErrorMessage();
-		auto start = message.find(", ");
-		if (transport_error == "ServiceNetworkError" && start != string::npos) {
-			body = message.substr(start + 2);
-		}
+	Value setting;
+	idx_t max_retries = 2;
+	if (context.TryGetCurrentSetting(API_RETRIES_SETTING, setting)) {
+		max_retries = setting.GetValue<uint64_t>();
 	}
-	JsonDocument document(yyjson_read(body.data(), body.size(), 0), yyjson_doc_free);
-	auto response = yyjson_obj_get(yyjson_doc_get_root(document.get()), "Response");
-	auto error = yyjson_obj_get(response, "Error");
-	if (error || !transport_error.empty() || !yyjson_is_obj(response)) {
-		auto code = JsonString(error, "Code");
-		if (code.empty()) {
-			code = transport_error.empty() ? "InvalidResponse" : transport_error;
+	if (max_retries > 5) throw InvalidInputException("%s cannot exceed 5", API_RETRIES_SETTING);
+	for (idx_t attempt = 1;; ++attempt) {
+		if (context.IsInterrupted()) throw InterruptException();
+#ifdef TENCENTCLOUD_TYPED_KWARGS
+		auto start_time = std::chrono::steady_clock::now();
+#endif
+		auto outcome = client.MakeRequestJson(action, payload);
+		string transport_error, message, body;
+		if (outcome.IsSuccess()) {
+			body = outcome.GetResult().Body();
+		} else {
+			auto error = outcome.GetError();
+			transport_error = error.GetErrorCode();
+			message = error.GetErrorMessage();
+			auto start = message.find(", ");
+			if (transport_error == "ServiceNetworkError" && start != string::npos) {
+				body = message.substr(start + 2);
+			}
 		}
+		JsonDocument document(yyjson_read(body.data(), body.size(), 0), yyjson_doc_free);
+		auto response = yyjson_obj_get(yyjson_doc_get_root(document.get()), "Response");
+		auto error = yyjson_obj_get(response, "Error");
 		auto request = JsonString(response, "RequestId");
+		if (!error && transport_error.empty() && yyjson_is_obj(response)) {
 #ifdef TENCENTCLOUD_TYPED_KWARGS
-		LogAPI(context, action, request, code, start_time);
+			LogAPI(context, action, request, "", start_time, attempt, 0);
 #endif
-		throw IOException("Tencent Cloud %s failed (%s, RequestId: %s)", action, code,
-		                  request.empty() ? "unavailable" : request);
+			return document;
+		}
+		auto code = JsonString(error, "Code");
+		if (code.empty()) code = transport_error.empty() ? "InvalidResponse" : transport_error;
+		idx_t delay = attempt <= max_retries && RetryableAPIError(code, message) && !context.IsInterrupted()
+		                  ? (100ULL << (attempt - 1)) : 0;
+#ifdef TENCENTCLOUD_TYPED_KWARGS
+		LogAPI(context, action, request, code, start_time, attempt, delay);
+#endif
+		if (!delay) {
+			throw IOException("Tencent Cloud %s failed (%s, RequestId: %s)", action, code,
+			                  request.empty() ? "unavailable" : request);
+		}
+		for (idx_t waited = 0; waited < delay; waited += 50) {
+			if (context.IsInterrupted()) throw InterruptException();
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		}
 	}
-	#ifdef TENCENTCLOUD_TYPED_KWARGS
-	LogAPI(context, action, JsonString(response, "RequestId"), "", start_time);
-#endif
-	return document;
 }
 
 vector<vector<Value>> GetIdentity(ClientContext &context, const TencentCloudIdentity &identity, bool internal_endpoint) {
@@ -596,6 +632,9 @@ void RegisterDiscovery(ExtensionLoader &loader) {
 	DBConfig::GetConfig(loader.GetDatabaseInstance()).AddExtensionOption(
 	    INTERNAL_ENDPOINT_SETTING, "Use Tencent Cloud private API endpoints for identity and catalog discovery",
 	    LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	DBConfig::GetConfig(loader.GetDatabaseInstance()).AddExtensionOption(
+	    API_RETRIES_SETTING, "Maximum retries for transient read-only Tencent Cloud API errors (0-5)",
+	    LogicalType::UBIGINT, Value::UBIGINT(2));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::IDENTITY>("tencentcloud_identity"));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::BUCKETS>("cos_buckets"));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::CATALOGS>("tclake_catalogs"));

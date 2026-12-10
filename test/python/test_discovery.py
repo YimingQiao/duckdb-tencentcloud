@@ -69,7 +69,12 @@ class Service(BaseHTTPRequestHandler):
                         "TmpSecretKey": f"key-{number}", "Token": f"token-{number}"}})
         elif action == "DescribeCatalogs":
             offset = payload["Offset"]
-            if self.server.mode == "empty":
+            if self.server.mode == "retry_fail" or (
+                self.server.mode == "retry_once" and offset == 0 and
+                sum(c[0] == action for c in self.server.calls) == 1
+            ):
+                self.reply({"Error": {"Code": "InternalError"}, "RequestId": "catalog-retry"}, status=503)
+            elif self.server.mode == "empty":
                 self.reply({"Catalogs": [], "Total": 0})
             else:
                 self.reply({"Catalogs": [{"Id": str(offset), "Name": f"catalog-{offset}",
@@ -323,6 +328,35 @@ class DiscoveryTests(unittest.TestCase):
                FROM duckdb_logs_parsed('TencentCloudAPI')
                WHERE operation='DescribeDMSPartitions';""", **env)
         self.assertEqual(rows[-2:], [["2"], ["2", "2", "true"]])
+
+    def test_api_retries(self):
+        env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
+        self.server.mode = "retry_once"
+        rows = self.run_sql(
+            """CALL enable_logging('TencentCloudAPI', storage='memory');
+               SELECT count(*) FROM tclake_catalogs();
+               SELECT attempt, will_retry, retry_delay_ms, success, error_code, request_id
+               FROM duckdb_logs_parsed('TencentCloudAPI')
+               WHERE operation='DescribeCatalogs' ORDER BY timestamp;""", **env)
+        self.assertEqual(rows[-4:], [
+            ["2"], ["1", "true", "100", "false", "InternalError", "catalog-retry"],
+            ["2", "false", "0", "true", "NULL", "NULL"], ["1", "false", "0", "true", "NULL", "NULL"]
+        ])
+        self.assertEqual([call[1]["Offset"] for call in self.server.calls], [0, 0, 1])
+        self.server.mode = "retry_fail"
+        for retries in (0, 2):
+            self.server.calls.clear()
+            result = self.execute(f"SET tencentcloud_api_max_retries={retries}; FROM tclake_catalogs();", **env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("InternalError", result.stderr)
+            self.assertIn("catalog-retry", result.stderr)
+            self.assertEqual(len(self.server.calls), retries + 1)
+        self.server.calls.clear()
+        self.server.mode = "denied"
+        result = self.execute("FROM tencentcloud_identity();", **env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("AuthFailure.UnauthorizedOperation", result.stderr)
+        self.assertEqual(len(self.server.calls), 1)
 
     def test_catalog_navigation_validation_and_errors(self):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
