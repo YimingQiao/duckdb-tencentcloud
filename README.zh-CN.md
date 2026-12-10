@@ -26,10 +26,10 @@ LOAD tencentcloud;
 ```sql
 FROM tencentcloud_identity();
 FROM cos_buckets(region := 'ap-shanghai');
-FROM tclake_catalogs();
-FROM tclake_schemas('tpch');
-FROM tclake_tables('tpch', 'sf1');
-FROM tclake_table_info('tpch', 'sf1', 'nation');
+FROM tc_catalogs();
+FROM tc_schemas('tpch');
+FROM tc_tables('tpch', 'sf1');
+FROM tc_table_info('tpch', 'sf1', 'nation');
 ```
 
 DuckDB 在首次需要认证时查找默认凭证，在当前连接中缓存，并在已知凭证快到期时刷新。用 `SET tencentcloud_default_credentials = false;` 关闭资源发现的默认凭证链。
@@ -55,10 +55,10 @@ FROM tencentcloud_identity(secret := 'tc');
 
 - `tencentcloud_identity()` 调用 STS `GetCallerIdentity`，返回 `account_id`、`user_id`、`principal_id`、`arn`、`type` 和 `request_id`。
 - `cos_buckets()` 返回带 APPID 后缀的桶名 `name`、`region` 和创建时间 `created_at`（`TIMESTAMPTZ`）。`cos://<name>/` 使用完整桶名。
-- `tclake_catalogs()` 列出所选地域的 DLC 顶层 catalog，返回 `catalog_id`、`name`、`type`、`region`、`created_at` 和 `updated_at`。时间字段以文本返回。[DescribeCatalogs](https://cloud.tencent.com/document/api/1342/138721)
-- `tclake_schemas(catalog)` 列出可见的 schema，返回 `catalog_name`、`schema_name` 和 `region`。[DescribeSchemaNamesPage](https://cloud.tencent.com/document/api/1342/138720)
-- `tclake_tables(catalog[, schema])` 列出一个 schema 或所有可见 schema 中的表，返回 `catalog_name`、`schema_name`、`table_name` 和 `region`。[DescribeCatalogTableNamesPage](https://cloud.tencent.com/document/api/1342/138722)
-- `tclake_table_info(catalog, schema, table)` 返回一行表元数据，包括表格式、类型、注释、`location`、`columns` 和 `request_id`。`columns` 是结构体列表，字段为 `name`、`type`、`type_text`、`comment`、`nullable` 和 `is_primary_key`。`metadata_location` 和 `manifest_location` 取自服务端返回值。读取数据行需要相应的表扫描入口。[DescribeCatalogTableInfo](https://cloud.tencent.com/document/api/1342/138724)
+- `tc_catalogs()` 列出所选地域的 DLC 顶层 catalog，返回 `catalog_id`、`name`、`type`、`region`、`created_at` 和 `updated_at`。时间字段以文本返回。[DescribeCatalogs](https://cloud.tencent.com/document/api/1342/138721)
+- `tc_schemas(catalog)` 列出可见的 schema，返回 `catalog_name`、`schema_name` 和 `region`。[DescribeSchemaNamesPage](https://cloud.tencent.com/document/api/1342/138720)
+- `tc_tables(catalog[, schema])` 列出一个 schema 或所有可见 schema 中的表，返回 `catalog_name`、`schema_name`、`table_name` 和 `region`。[DescribeCatalogTableNamesPage](https://cloud.tencent.com/document/api/1342/138722)
+- `tc_table_info(catalog, schema, table)` 返回一行表元数据，包括表格式、类型、注释、`location`、`columns` 和 `request_id`。`columns` 是结构体列表，字段为 `name`、`type`、`type_text`、`comment`、`nullable` 和 `is_primary_key`。`metadata_location` 和 `manifest_location` 取自服务端返回值。读取数据行需要相应的表扫描入口。[DescribeCatalogTableInfo](https://cloud.tencent.com/document/api/1342/138724)
 
 ## 读写对象存储数据
 
