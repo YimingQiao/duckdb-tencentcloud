@@ -210,3 +210,24 @@ does not follow redirects, and retains the API layer's bounded retry policy.
 Set `tencentcloud_network_calls_via_duckdb = false` to use the SDK
 transport instead. COS bucket discovery and credential refresh are unchanged. The HTTP log follows DuckDB's redaction
 settings; keep redaction enabled when working with credentials.
+
+### Concurrent metadata discovery
+
+```sql
+SELECT * FROM tclake_get_schema_response('catalog', 'schema');
+SELECT table_name, table_format
+FROM tclake_table_infos('catalog', 'schema', ['orders', 'customers']);
+SET tencentcloud_table_info_parallelism = 4;
+SET tencentcloud_partition_page_parallelism = 4;
+```
+
+The schema response uses DescribeDMSDatabase and requires its permissions.
+Table metadata batches accept up to 100 unique names and issue independent
+detail requests concurrently (1–8 workers, default 4). The DLC API does not
+provide a usable multi-table detail response in the tested catalog, so this
+reduces latency, not the number of remote requests.
+
+Partition pagination is sequential by default. When enabled, fixed-size
+pages after the first full page can run concurrently (1–8 workers). Short
+first pages keep sequential pagination; inconsistent subsequent page lengths,
+totals or duplicate partition names fail rather than silently skipping data.

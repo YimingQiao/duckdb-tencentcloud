@@ -85,21 +85,40 @@ class Service(BaseHTTPRequestHandler):
             offset = 0 if self.server.mode == "repeat" else payload["Offset"]
             self.reply({field: [{"Name": name} for name in names[offset:offset + 1]] or None,
                         "TotalCount": len(names), "RequestId": "names-ok"})
+        elif action == "DescribeDMSDatabase":
+            if self.server.mode == "denied":
+                self.reply({"Error": {"Code": "UnauthorizedOperation"}, "RequestId": "schema-denied"})
+            else:
+                self.reply({"Name": payload["Name"], "SchemaName": payload["SchemaName"],
+                            "Location": "cos://fixture/schema", "Asset": {"Owner": "fixture"},
+                            "RequestId": "schema-ok"})
         elif action == "DescribeDMSPartitions":
             if self.server.mode == "denied":
                 self.reply({"Error": {"Code": "UnauthorizedOperation"}, "RequestId": "part-denied"})
             else:
-                i = payload["Offset"]
+                offset = payload["Offset"]
+                many = self.server.mode in ("parallel", "short_parallel", "duplicate_parallel")
+                total = 250 if many else 2
+                limit = payload["Limit"] if many else 1
+                if self.server.mode == "short_parallel" and offset == 100:
+                    limit -= 1
+                if self.server.mode == "duplicate_parallel" and offset == 100:
+                    offset = 0
+                if many and payload["Offset"] > 0:
+                    self.server.barrier.wait(timeout=5)
                 self.reply({"Partitions": [{"Name": f"dt={i}", "DatabaseName": payload["DatabaseName"],
                             "TableName": payload["TableName"], "Values": [str(i)],
                             "Sds": {"Location": f"cosn://fixture/table/dt={i}", "InputFormat": "fixture-input",
                                     "SerdeLib": "fixture-serde", "StoredAsSubDirectories": False,
-                                    "SerdeParams": [{"Key": "field.delim", "Value": "9"}]}}],
-                            "Total": 2, "RequestId": "parts-ok"})
+                                    "SerdeParams": [{"Key": "field.delim", "Value": "9"}]}}
+                            for i in range(offset, min(total, offset + limit))],
+                            "Total": total, "RequestId": "parts-ok"})
         elif action == "DescribeCatalogTableInfo":
             if self.server.mode == "denied":
                 self.reply({"Error": {"Code": "UnauthorizedOperation"}, "RequestId": "table-denied"})
             else:
+                if self.server.mode == "batch_tables":
+                    self.server.barrier.wait(timeout=5)
                 lance = payload["TableName"] == "lance"
                 columns = [{"Name": "id", "Type": "integer", "TypeText": "int", "Comment": "",
                             "Nullable": False, "IsPrimaryKey": True}] if not lance else []
@@ -416,6 +435,49 @@ class DiscoveryTests(unittest.TestCase):
                SELECT count(*) FROM duckdb_logs_parsed('HTTP');
                SELECT count(*) FROM duckdb_logs_parsed('TencentCloudAPI');""", **env)
         self.assertEqual(rows[-3:], [["2"], ["0"], ["2"]])
+
+    def test_schema_response_and_table_batch(self):
+        env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
+        rows = self.run_sql(
+            """SELECT schema_name, location, json_extract_string(response,'$.Asset.Owner')
+               FROM tclake_get_schema_response('catalog','sales');""", **env)
+        self.assertEqual(rows, [["sales", "cos://fixture/schema", "fixture"]])
+        self.assertEqual(self.server.calls[-1][1], {"DatasourceConnectionName": "catalog", "Name": "sales", "SchemaName": "sales"})
+        self.server.calls.clear()
+        self.server.mode = "batch_tables"
+        self.server.barrier = threading.Barrier(2)
+        rows = self.run_sql(
+            """SELECT table_name, table_format FROM tclake_table_infos('catalog','sales',['orders','lance'])
+               ORDER BY table_name;""", **env)
+        self.assertEqual(rows, [["lance", "Lance"], ["orders", "TCIceberg"]])
+        self.assertEqual(sorted(call[1]["TableName"] for call in self.server.calls), ["lance", "orders"])
+        self.server.mode = "ok"
+        for arg in ("NULL", "['orders','orders']", "['orders',NULL]"):
+            result = self.execute(f"FROM tclake_table_infos('catalog','sales',{arg});", **env)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_parallel_partition_pages(self):
+        env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
+        self.server.mode = "parallel"
+        self.server.barrier = threading.Barrier(2)
+        rows = self.run_sql(
+            """SET tencentcloud_partition_page_parallelism=2;
+               SELECT count(*),count(DISTINCT partition_name)
+               FROM tclake_table_partitions('catalog','sales','orders');""", **env)
+        self.assertEqual(rows, [["250", "250"]])
+        self.assertEqual(sorted(call[1]["Offset"] for call in self.server.calls), [0, 100, 200])
+        for mode, expected in (("short_parallel", "page changed"), ("duplicate_parallel", "Repeated DMS partition")):
+            self.server.mode = mode
+            self.server.calls.clear()
+            self.server.barrier = threading.Barrier(2)
+            result = self.execute("SET tencentcloud_partition_page_parallelism=2; FROM tclake_table_partitions('catalog','sales','orders');", **env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(expected, result.stderr)
+        self.server.mode = "ok"
+        self.server.calls.clear()
+        rows = self.run_sql("SET tencentcloud_partition_page_parallelism=2; SELECT count(*) FROM tclake_table_partitions('catalog','sales','orders');", **env)
+        self.assertEqual(rows, [["2"]])
+        self.assertEqual([call[1]["Offset"] for call in self.server.calls], [0, 1])
 
     def test_catalog_navigation_validation_and_errors(self):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}

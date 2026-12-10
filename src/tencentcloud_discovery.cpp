@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <chrono>
 #include <thread>
+#include <future>
 #ifdef TENCENTCLOUD_TYPED_KWARGS
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/logging/log_manager.hpp"
@@ -73,6 +74,45 @@ DiscoveryClient MakeClient(const char *service, const char *version, const Tence
 	TencentCloud::Credential credential(credentials.id, credentials.key, credentials.token);
 	return {service, version, http.GetEndpoint(), identity.region,
 	        std::make_unique<TencentCloud::CommonClient>(service, version, credential, identity.region, profile)};
+}
+
+idx_t DiscoveryParallelism(ClientContext &context, const char *setting, idx_t default_value) {
+	Value value;
+	auto parallelism = default_value;
+	if (context.TryGetCurrentSetting(setting, value) && !value.IsNull()) parallelism = value.GetValue<uint64_t>();
+	if (parallelism < 1 || parallelism > 8) throw InvalidInputException("%s must be between 1 and 8", setting);
+	return parallelism;
+}
+
+void PrepareConcurrentDiscovery(ClientContext &context) {
+#ifdef TENCENTCLOUD_TYPED_KWARGS
+	Value setting;
+	if (!context.TryGetCurrentSetting("tencentcloud_network_calls_via_duckdb", setting) ||
+	    setting.IsNull() || setting.GetValue<bool>()) {
+		ExtensionHelper::AutoLoadExtension(context, "httpfs");
+	}
+#endif
+}
+
+// Fetch with bounded concurrency, preserving input order and joining all
+// workers before propagating an error. The caller owns the client context.
+template <class T, class Fetch>
+vector<T> FetchConcurrent(idx_t count, idx_t concurrency, Fetch fetch) {
+	vector<T> results;
+	for (idx_t start = 0; start < count;) {
+		auto work = MinValue<idx_t>(concurrency, count - start);
+		if (work == 1) {
+			results.push_back(fetch(start++));
+			continue;
+		}
+		vector<std::future<T>> futures;
+		for (idx_t i = 0; i < work; ++i) {
+			futures.push_back(std::async(std::launch::async, fetch, start + i));
+		}
+		for (auto &future : futures) results.push_back(future.get());
+		start += work;
+	}
+	return results;
 }
 
 #ifdef TENCENTCLOUD_TYPED_KWARGS
@@ -292,6 +332,20 @@ string CatalogPayload(const string &catalog, const string &schema, const string 
 	return payload.get();
 }
 
+string SchemaPayload(const string &catalog, const string &schema) {
+	std::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)> doc(yyjson_mut_doc_new(nullptr), yyjson_mut_doc_free);
+	auto object = doc ? yyjson_mut_obj(doc.get()) : nullptr;
+	if (!object || !yyjson_mut_obj_add_str(doc.get(), object, "DatasourceConnectionName", catalog.c_str()) ||
+	    !yyjson_mut_obj_add_str(doc.get(), object, "Name", schema.c_str()) ||
+	    !yyjson_mut_obj_add_str(doc.get(), object, "SchemaName", schema.c_str())) {
+		throw IOException("Could not construct DMS schema request");
+	}
+	yyjson_mut_doc_set_root(doc.get(), object);
+	std::unique_ptr<char, decltype(&std::free)> payload(yyjson_mut_write(doc.get(), 0, nullptr), std::free);
+	if (!payload) throw IOException("Could not encode DMS schema request");
+	return payload.get();
+}
+
 struct CatalogName {
 	string name;
 	Value response;
@@ -462,71 +516,113 @@ string PartitionPayload(const string &catalog, const string &schema, const strin
 	return payload.get();
 }
 
-vector<vector<Value>> GetPartitions(ClientContext &context, DiscoveryClient &client, const string &catalog,
-                                   const string &schema, const string &table) {
+struct PartitionPage {
 	vector<vector<Value>> rows;
-	unordered_set<string> seen;
-	while (true) {
-		auto doc = CallAPI(context, client, "DescribeDMSPartitions", PartitionPayload(catalog, schema, table, rows.size()));
-		auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
-		auto entries = yyjson_obj_get(response, "Partitions");
-		auto total = yyjson_obj_get(response, "Total");
-		auto count = yyjson_arr_size(entries);
-		auto request_id = JsonString(response, "RequestId");
-		if (!yyjson_is_uint(total) || (entries && !yyjson_is_arr(entries) && !yyjson_is_null(entries)) ||
-		    (count == 0 && rows.size() < yyjson_get_uint(total))) {
-			throw IOException("Invalid DMS partition page (RequestId: %s)", request_id);
-		}
-		for (idx_t i = 0; i < count; i++) {
-			auto partition = yyjson_arr_get(entries, i);
-			auto name = JsonString(partition, "Name");
-			auto sds = yyjson_obj_get(partition, "Sds");
-			auto values = yyjson_obj_get(partition, "Values");
-			if (name.empty() || !seen.insert(name).second || !yyjson_is_arr(values) ||
-			    JsonString(partition, "DatabaseName") != schema || JsonString(partition, "TableName") != table ||
-			    JsonString(sds, "Location").empty()) {
-				throw IOException("Invalid DMS partition metadata (RequestId: %s)", request_id);
-			}
-			vector<Value> partition_values;
-			for (idx_t j = 0; j < yyjson_arr_size(values); j++) {
-				auto value = yyjson_arr_get(values, j);
-				if (!yyjson_is_str(value)) {
-					throw IOException("Invalid DMS partition value (RequestId: %s)", request_id);
-				}
-				partition_values.emplace_back(yyjson_get_str(value));
-			}
-			vector<Value> serde_keys;
-			vector<Value> serde_values;
-			unordered_set<string> seen_serde;
-			bool unsupported = false;
-			auto serde = yyjson_obj_get(sds, "SerdeParams");
-			if (serde && !yyjson_is_null(serde) && !yyjson_is_arr(serde)) {
-				throw IOException("Invalid DMS partition SerDe parameters (RequestId: %s)", request_id);
-			}
-			for (idx_t j = 0; j < yyjson_arr_size(serde); j++) {
-				auto item = yyjson_arr_get(serde, j);
-				auto key = JsonString(item, "Key");
-				auto value = StringColumn(item, "Value");
-				if (!IsHiveProperty("serde.parameter." + key) || value.IsNull() || !seen_serde.insert(key).second) {
-					unsupported = true;
-					continue;
-				}
-				serde_keys.emplace_back(key);
-				serde_values.emplace_back(std::move(value));
-			}
-			rows.push_back({Value(name), Value::LIST(LogicalType::VARCHAR, std::move(partition_values)),
-			                StringColumn(sds, "Location"), StringColumn(sds, "InputFormat"),
-			                StringColumn(sds, "SerdeLib"), BooleanColumn(sds, "StoredAsSubDirectories"),
-			                Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, std::move(serde_keys), std::move(serde_values)),
-			                Value::BOOLEAN(unsupported), RawResponse(partition)});
-		}
-		if (rows.size() >= yyjson_get_uint(total)) {
-			return rows;
-		}
+	idx_t total;
+	string request_id;
+};
+
+PartitionPage GetPartitionPage(ClientContext &context, DiscoveryClient &client, const string &catalog,
+                               const string &schema, const string &table, idx_t offset) {
+	vector<vector<Value>> rows;
+	auto doc = CallAPI(context, client, "DescribeDMSPartitions", PartitionPayload(catalog, schema, table, offset));
+	auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
+	auto entries = yyjson_obj_get(response, "Partitions");
+	auto total = yyjson_obj_get(response, "Total");
+	auto count = yyjson_arr_size(entries);
+	auto request_id = JsonString(response, "RequestId");
+	if (!yyjson_is_uint(total) || (entries && !yyjson_is_arr(entries) && !yyjson_is_null(entries)) ||
+	    (count == 0 && offset < yyjson_get_uint(total)) || count > 100) {
+		throw IOException("Invalid DMS partition page (RequestId: %s)", request_id);
 	}
+	for (idx_t i = 0; i < count; i++) {
+		auto partition = yyjson_arr_get(entries, i);
+		auto name = JsonString(partition, "Name");
+		auto sds = yyjson_obj_get(partition, "Sds");
+		auto values = yyjson_obj_get(partition, "Values");
+		if (name.empty() || !yyjson_is_arr(values) ||
+		    JsonString(partition, "DatabaseName") != schema || JsonString(partition, "TableName") != table ||
+		    JsonString(sds, "Location").empty()) {
+			throw IOException("Invalid DMS partition metadata (RequestId: %s)", request_id);
+		}
+		vector<Value> partition_values;
+		for (idx_t j = 0; j < yyjson_arr_size(values); j++) {
+			auto value = yyjson_arr_get(values, j);
+			if (!yyjson_is_str(value)) {
+				throw IOException("Invalid DMS partition value (RequestId: %s)", request_id);
+			}
+			partition_values.emplace_back(yyjson_get_str(value));
+		}
+		vector<Value> serde_keys;
+		vector<Value> serde_values;
+		unordered_set<string> seen_serde;
+		bool unsupported = false;
+		auto serde = yyjson_obj_get(sds, "SerdeParams");
+		if (serde && !yyjson_is_null(serde) && !yyjson_is_arr(serde)) {
+			throw IOException("Invalid DMS partition SerDe parameters (RequestId: %s)", request_id);
+		}
+		for (idx_t j = 0; j < yyjson_arr_size(serde); j++) {
+			auto item = yyjson_arr_get(serde, j);
+			auto key = JsonString(item, "Key");
+			auto value = StringColumn(item, "Value");
+			if (!IsHiveProperty("serde.parameter." + key) || value.IsNull() || !seen_serde.insert(key).second) {
+				unsupported = true;
+				continue;
+			}
+			serde_keys.emplace_back(key);
+			serde_values.emplace_back(std::move(value));
+		}
+		rows.push_back({Value(name), Value::LIST(LogicalType::VARCHAR, std::move(partition_values)),
+		                StringColumn(sds, "Location"), StringColumn(sds, "InputFormat"),
+		                StringColumn(sds, "SerdeLib"), BooleanColumn(sds, "StoredAsSubDirectories"),
+		                Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, std::move(serde_keys), std::move(serde_values)),
+		                Value::BOOLEAN(unsupported), RawResponse(partition)});
+	}
+	return {std::move(rows), yyjson_get_uint(total), std::move(request_id)};
 }
 
-enum class Discovery { IDENTITY, BUCKETS, CATALOGS, SCHEMAS, TABLES, TABLE_INFO, TABLE_RESPONSE, PARTITIONS };
+vector<vector<Value>> GetPartitions(ClientContext &context, DiscoveryClient &client, const string &catalog,
+                                  const string &schema, const string &table, const TencentCloudIdentity &identity,
+                                  bool internal_endpoint) {
+	auto concurrency = DiscoveryParallelism(context, "tencentcloud_partition_page_parallelism", 1);
+	auto first = GetPartitionPage(context, client, catalog, schema, table, 0);
+	auto total = first.total;
+	vector<vector<Value>> rows;
+	unordered_set<string> seen;
+	auto append = [&](PartitionPage page) {
+		if (page.total != total || page.rows.size() > total - rows.size()) {
+			throw IOException("DMS partition metadata changed during paging (RequestId: %s)", page.request_id);
+		}
+		for (auto &row : page.rows) {
+			if (!seen.insert(row[0].ToString()).second) {
+				throw IOException("Repeated DMS partition (RequestId: %s)", page.request_id);
+			}
+			rows.push_back(std::move(row));
+		}
+	};
+	append(std::move(first));
+	// Only use fixed offsets when the first page actually filled its limit.
+	// A service returning shorter pages is handled by sequential pagination.
+	if (concurrency > 1 && rows.size() == 100 && rows.size() < total) {
+		PrepareConcurrentDiscovery(context);
+		auto page_count = (total - rows.size() - 1) / 100 + 1;
+		auto pages = FetchConcurrent<PartitionPage>(page_count, concurrency, [&](idx_t index) {
+			auto worker = MakeClient("dlc", "2021-01-25", identity, internal_endpoint);
+			auto offset = (index + 1) * 100;
+			auto page = GetPartitionPage(context, worker, catalog, schema, table, offset);
+			if (page.total != total || page.rows.size() != MinValue<idx_t>(100, total - offset)) {
+				throw IOException("DMS partition page changed during parallel paging (RequestId: %s)", page.request_id);
+			}
+			return page;
+		});
+		for (auto &page : pages) append(std::move(page));
+	} else {
+		while (rows.size() < total) append(GetPartitionPage(context, client, catalog, schema, table, rows.size()));
+	}
+	return rows;
+}
+
+enum class Discovery { IDENTITY, BUCKETS, CATALOGS, SCHEMAS, TABLES, TABLE_INFO, TABLE_INFOS, TABLE_RESPONSE, SCHEMA_RESPONSE, PARTITIONS };
 
 struct DiscoveryBindData : TableFunctionData {
 	string secret;
@@ -534,6 +630,7 @@ struct DiscoveryBindData : TableFunctionData {
 	string catalog;
 	string schema;
 	string table;
+	vector<string> tables;
 
 	unique_ptr<FunctionData> Copy() const override {
 		return make_uniq<DiscoveryBindData>(*this);
@@ -542,7 +639,7 @@ struct DiscoveryBindData : TableFunctionData {
 	bool Equals(const FunctionData &other) const override {
 		auto &data = other.Cast<DiscoveryBindData>();
 		return secret == data.secret && region == data.region && catalog == data.catalog && schema == data.schema &&
-		       table == data.table;
+		       table == data.table && tables == data.tables;
 	}
 };
 
@@ -584,7 +681,18 @@ unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &
 		data->schema = ReadName(input.inputs[1], "schema");
 	}
 	if (input.inputs.size() > 2) {
-		data->table = ReadName(input.inputs[2], "table");
+		if (kind == Discovery::TABLE_INFOS) {
+			if (input.inputs[2].IsNull()) throw InvalidInputException("tables must be a list of table names");
+			unordered_set<string> seen;
+			for (auto &value : ListValue::GetChildren(input.inputs[2])) {
+				auto name = ReadName(value, "table");
+				if (!seen.insert(name).second) throw InvalidInputException("Repeated table name: %s", name);
+				data->tables.push_back(std::move(name));
+			}
+			if (data->tables.size() > 100) throw InvalidInputException("At most 100 tables per metadata batch");
+		} else {
+			data->table = ReadName(input.inputs[2], "table");
+		}
 	}
 	switch (kind) {
 	case Discovery::IDENTITY:
@@ -605,9 +713,13 @@ unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &
 	case Discovery::PARTITIONS:
 		names = {"partition_name", "values", "location", "input_format", "serde_lib", "stored_as_subdirectories", "serde_properties", "unsupported_serde_options", "response"};
 		break;
+	case Discovery::SCHEMA_RESPONSE:
+		names = {"catalog_name", "schema_name", "location", "request_id", "response"};
+		break;
 	case Discovery::TABLE_RESPONSE:
 		names = {"catalog_name", "schema_name", "table_name", "request_id", "response"};
 		break;
+	case Discovery::TABLE_INFOS:
 	case Discovery::TABLE_INFO:
 		names = {"catalog_name",      "schema_name",       "table_name", "region",
 		         "table_format",      "table_type",        "comment",    "location",
@@ -618,7 +730,7 @@ unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &
 	types.assign(names.size(), LogicalType::VARCHAR);
 	if (kind == Discovery::BUCKETS) {
 		types.back() = LogicalType::TIMESTAMP_TZ;
-	} else if (kind == Discovery::TABLE_INFO) {
+	} else if (kind == Discovery::TABLE_INFO || kind == Discovery::TABLE_INFOS) {
 		types[10] = LogicalType::LIST(CatalogColumnType());
 		types[12] = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
 		types[13] = LogicalType::LIST(LogicalType::VARCHAR);
@@ -636,6 +748,23 @@ unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &
 vector<vector<Value>> BrowseCatalog(ClientContext &context, Discovery kind, const TencentCloudIdentity &identity,
                                     const DiscoveryBindData &data, bool internal_endpoint) {
 	auto client = MakeClient("dlc", "2021-01-25", identity, internal_endpoint);
+	if (kind == Discovery::SCHEMA_RESPONSE) {
+		auto doc = CallAPI(context, client, "DescribeDMSDatabase", SchemaPayload(data.catalog, data.schema));
+		auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
+		return {{Value(data.catalog), Value(data.schema), StringColumn(response, "Location"),
+		         StringColumn(response, "RequestId"), RawResponse(response)}};
+	}
+	if (kind == Discovery::TABLE_INFOS) {
+		auto concurrency = DiscoveryParallelism(context, "tencentcloud_table_info_parallelism", 4);
+		PrepareConcurrentDiscovery(context);
+		auto batches = FetchConcurrent<vector<vector<Value>>>(data.tables.size(), concurrency, [&](idx_t index) {
+			auto worker = MakeClient("dlc", "2021-01-25", identity, internal_endpoint);
+			return GetTableInfo(context, worker, data.catalog, data.schema, data.tables[index], identity.region);
+		});
+		vector<vector<Value>> rows;
+		for (auto &batch : batches) for (auto &row : batch) rows.push_back(std::move(row));
+		return rows;
+	}
 	if (kind == Discovery::TABLE_RESPONSE) {
 		auto doc = CallAPI(context, client, "DescribeCatalogTableInfo",
 		                   CatalogPayload(data.catalog, data.schema, data.table, optional_idx()));
@@ -647,7 +776,7 @@ vector<vector<Value>> BrowseCatalog(ClientContext &context, Discovery kind, cons
 		return GetTableInfo(context, client, data.catalog, data.schema, data.table, identity.region);
 	}
 	if (kind == Discovery::PARTITIONS) {
-		return GetPartitions(context, client, data.catalog, data.schema, data.table);
+		return GetPartitions(context, client, data.catalog, data.schema, data.table, identity, internal_endpoint);
 	}
 	auto schemas = data.schema.empty() ? ListCatalogNames(context, client, data.catalog, "") : vector<CatalogName> {{data.schema, Value()}};
 	vector<vector<Value>> rows;
@@ -705,14 +834,17 @@ TableFunction DiscoveryFunction(const char *name, std::initializer_list<const ch
 #ifdef TENCENTCLOUD_TYPED_KWARGS
 	FunctionSignature signature;
 	for (const auto *argument : arguments) {
-		signature.AddPositionalOnly(argument, LogicalType::VARCHAR);
+		signature.AddPositionalOnly(argument, (kind == Discovery::TABLE_INFOS && string(argument) == "tables")
+		    ? LogicalType::LIST(LogicalType::VARCHAR) : LogicalType::VARCHAR);
 	}
 	signature.WithTypedKwargs("options", [](TypedKwargs &options) {
 		options.Add("secret", LogicalType::VARCHAR).Add("region", LogicalType::VARCHAR);
 	});
 	TableFunction function(name, std::move(signature), ScanDiscovery, BindDiscovery<kind>, InitDiscovery<kind>);
 #else
-	TableFunction function(name, vector<LogicalType>(arguments.size(), LogicalType::VARCHAR), ScanDiscovery,
+	vector<LogicalType> positional(arguments.size(), LogicalType::VARCHAR);
+	if (kind == Discovery::TABLE_INFOS) positional.back() = LogicalType::LIST(LogicalType::VARCHAR);
+	TableFunction function(name, std::move(positional), ScanDiscovery,
 	                       BindDiscovery<kind>, InitDiscovery<kind>);
 	function.named_parameters["secret"] = LogicalType::VARCHAR;
 	function.named_parameters["region"] = LogicalType::VARCHAR;
@@ -735,6 +867,16 @@ void RegisterDiscovery(ExtensionLoader &loader) {
 	DBConfig::GetConfig(loader.GetDatabaseInstance()).AddExtensionOption(
 	    API_RETRIES_SETTING, "Maximum retries for transient read-only Tencent Cloud API errors (0-5)",
 	    LogicalType::UBIGINT, Value::UBIGINT(2));
+	DBConfig::GetConfig(loader.GetDatabaseInstance()).AddExtensionOption(
+	    "tencentcloud_table_info_parallelism", "Maximum concurrent table metadata requests (1-8)",
+	    LogicalType::UBIGINT, Value::UBIGINT(4));
+	DBConfig::GetConfig(loader.GetDatabaseInstance()).AddExtensionOption(
+	    "tencentcloud_partition_page_parallelism", "Maximum concurrent fixed-size partition pages (1-8)",
+	    LogicalType::UBIGINT, Value::UBIGINT(1));
+	loader.RegisterFunction(
+	    DiscoveryFunction<Discovery::SCHEMA_RESPONSE>("tclake_get_schema_response", {"catalog", "schema"}));
+	loader.RegisterFunction(
+	    DiscoveryFunction<Discovery::TABLE_INFOS>("tclake_table_infos", {"catalog", "schema", "tables"}));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::IDENTITY>("tencentcloud_identity"));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::BUCKETS>("cos_buckets"));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::CATALOGS>("tclake_catalogs"));
