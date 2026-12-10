@@ -51,6 +51,14 @@ All six functions accept `secret` and `region` as optional named arguments.
 
 Service errors include the error code and request ID when available.
 
+In a Tencent Cloud VPC without public internet access, use the private API
+endpoints for catalog discovery and caller identity:
+
+```sql
+SET tencentcloud_use_internal_endpoint = true;
+```
+
+
 ### Functions
 
 - `tencentcloud_identity()` calls STS `GetCallerIdentity` and returns `account_id`, `user_id`, `principal_id`, `arn`, `type`, and `request_id`.

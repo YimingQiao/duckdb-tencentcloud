@@ -3,6 +3,8 @@
 #include "tencentcloud_tls.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/config.hpp"
 #include "tencentcloud/core/CommonClient.h"
 #include "yyjson.hpp"
 #include "duckdb/common/unordered_set.hpp"
@@ -24,9 +26,12 @@ Value StringColumn(yyjson_val *object, const char *key) {
 	return yyjson_is_str(field) ? Value(yyjson_get_str(field)) : Value();
 }
 
-TencentCloud::CommonClient MakeClient(const char *service, const char *version, const TencentCloudIdentity &identity) {
+constexpr const char *INTERNAL_ENDPOINT_SETTING = "tencentcloud_use_internal_endpoint";
+
+TencentCloud::CommonClient MakeClient(const char *service, const char *version, const TencentCloudIdentity &identity,
+                                     bool internal_endpoint) {
 	TencentCloud::HttpProfile http;
-	http.SetEndpoint(string(service) + ".tencentcloudapi.com");
+	http.SetEndpoint(string(service) + (internal_endpoint ? ".internal.tencentcloudapi.com" : ".tencentcloudapi.com"));
 	http.SetConnectTimeout(3);
 	http.SetReqTimeout(15);
 	std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
@@ -71,8 +76,8 @@ JsonDocument CallAPI(TencentCloud::CommonClient &client, const char *action, con
 	return document;
 }
 
-vector<vector<Value>> GetIdentity(const TencentCloudIdentity &identity) {
-	auto client = MakeClient("sts", "2018-08-13", identity);
+vector<vector<Value>> GetIdentity(const TencentCloudIdentity &identity, bool internal_endpoint) {
+	auto client = MakeClient("sts", "2018-08-13", identity, internal_endpoint);
 	auto doc = CallAPI(client, "GetCallerIdentity", "{}");
 	auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
 	auto account = StringColumn(response, "AccountId");
@@ -83,8 +88,8 @@ vector<vector<Value>> GetIdentity(const TencentCloudIdentity &identity) {
 	         StringColumn(response, "Arn"), StringColumn(response, "Type"), StringColumn(response, "RequestId")}};
 }
 
-vector<vector<Value>> ListCatalogs(const TencentCloudIdentity &identity) {
-	auto client = MakeClient("dlc", "2021-01-25", identity);
+vector<vector<Value>> ListCatalogs(const TencentCloudIdentity &identity, bool internal_endpoint) {
+	auto client = MakeClient("dlc", "2021-01-25", identity, internal_endpoint);
 	vector<vector<Value>> rows;
 	unordered_set<string> seen_ids;
 	while (true) {
@@ -315,8 +320,8 @@ unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &
 }
 
 vector<vector<Value>> BrowseCatalog(Discovery kind, const TencentCloudIdentity &identity,
-                                    const DiscoveryBindData &data) {
-	auto client = MakeClient("dlc", "2021-01-25", identity);
+                                    const DiscoveryBindData &data, bool internal_endpoint) {
+	auto client = MakeClient("dlc", "2021-01-25", identity, internal_endpoint);
 	if (kind == Discovery::TABLE_INFO) {
 		return GetTableInfo(client, data.catalog, data.schema, data.table, identity.region);
 	}
@@ -339,14 +344,17 @@ unique_ptr<GlobalTableFunctionState> InitDiscovery(ClientContext &context, Table
 	auto &data = input.bind_data->Cast<DiscoveryBindData>();
 	auto identity = ResolveTencentCloudIdentity(context, data.secret, data.region);
 	auto state = make_uniq<DiscoveryState>();
+	Value endpoint_setting;
+	const bool internal_endpoint = context.TryGetCurrentSetting(INTERNAL_ENDPOINT_SETTING, endpoint_setting) &&
+	                               !endpoint_setting.IsNull() && endpoint_setting.GetValue<bool>();
 	if (kind == Discovery::IDENTITY) {
-		state->rows = GetIdentity(identity);
+		state->rows = GetIdentity(identity, internal_endpoint);
 	} else if (kind == Discovery::BUCKETS) {
 		state->rows = ListCOSBuckets(identity.credentials, data.region);
 	} else if (kind == Discovery::CATALOGS) {
-		state->rows = ListCatalogs(identity);
+		state->rows = ListCatalogs(identity, internal_endpoint);
 	} else {
-		state->rows = BrowseCatalog(kind, identity, data);
+		state->rows = BrowseCatalog(kind, identity, data, internal_endpoint);
 	}
 	return std::move(state);
 }
@@ -390,6 +398,9 @@ TableFunction DiscoveryFunction(const char *name, std::initializer_list<const ch
 } // namespace
 
 void RegisterDiscovery(ExtensionLoader &loader) {
+	DBConfig::GetConfig(loader.GetDatabaseInstance()).AddExtensionOption(
+	    INTERNAL_ENDPOINT_SETTING, "Use Tencent Cloud private API endpoints for identity and catalog discovery",
+	    LogicalType::BOOLEAN, Value::BOOLEAN(false));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::IDENTITY>("tencentcloud_identity"));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::BUCKETS>("cos_buckets"));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::CATALOGS>("tclake_catalogs"));
