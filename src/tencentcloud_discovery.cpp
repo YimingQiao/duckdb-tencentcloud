@@ -9,6 +9,7 @@
 #include "yyjson.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/error_data.hpp"
 #include <cstdlib>
 #include <chrono>
 #include <thread>
@@ -284,37 +285,45 @@ vector<vector<Value>> GetIdentity(ClientContext &context, const TencentCloudIden
 vector<vector<Value>> ListCatalogs(ClientContext &context, const TencentCloudIdentity &identity, bool internal_endpoint) {
 	auto client = MakeClient("dlc", "2021-01-25", identity, internal_endpoint);
 	vector<vector<Value>> rows;
-	unordered_set<string> seen_ids;
 	for (auto catalog_type : {"LAKEHOUSE", "VOLUME"}) {
-		idx_t offset = 0;
-		while (true) {
-			auto payload = "{\"Type\":\"" + string(catalog_type) + "\",\"Limit\":100,\"Offset\":" + std::to_string(offset) + "}";
-			auto doc = CallAPI(context, client, "DescribeCatalogs", payload);
-			auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
-			auto catalogs = yyjson_obj_get(response, "Catalogs");
-			auto total = yyjson_obj_get(response, "Total");
-			auto size = yyjson_arr_size(catalogs);
-			if (!yyjson_is_uint(total) || (!yyjson_is_arr(catalogs) && !yyjson_is_null(catalogs)) ||
-			    (size == 0 && offset < yyjson_get_uint(total))) {
-				throw IOException("Invalid DescribeCatalogs page (RequestId: %s)", JsonString(response, "RequestId"));
-			}
-			for (idx_t index = 0; index < size; ++index) {
-				auto item = yyjson_arr_get(catalogs, index);
-				auto id = StringColumn(item, "Id");
-				auto name = StringColumn(item, "Name");
-				auto type = StringColumn(item, "Type");
-				if (id.IsNull() || name.IsNull() || type.IsNull() || StringValue::Get(type) != catalog_type ||
-				    !seen_ids.insert(StringValue::Get(id)).second) {
-					throw IOException("Invalid DescribeCatalogs entry (RequestId: %s)", JsonString(response, "RequestId"));
+		auto start = rows.size();
+		unordered_set<string> seen_ids;
+		try {
+			idx_t offset = 0;
+			while (true) {
+				auto payload = "{\"Type\":\"" + string(catalog_type) + "\",\"Limit\":100,\"Offset\":" + std::to_string(offset) + "}";
+				auto doc = CallAPI(context, client, "DescribeCatalogs", payload);
+				auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
+				auto catalogs = yyjson_obj_get(response, "Catalogs");
+				auto total = yyjson_obj_get(response, "Total");
+				auto size = yyjson_arr_size(catalogs);
+				if (!yyjson_is_uint(total) || (!yyjson_is_arr(catalogs) && !yyjson_is_null(catalogs)) ||
+				    (size == 0 && offset < yyjson_get_uint(total))) {
+					throw IOException("Invalid DescribeCatalogs page (RequestId: %s)", JsonString(response, "RequestId"));
 				}
-				auto status = yyjson_obj_get(item, "Status");
-				rows.push_back({Value(identity.region), std::move(id), std::move(name), std::move(type),
-				                StringColumn(item, "Comment"),
-				                yyjson_is_int(status) ? Value::BIGINT(yyjson_get_sint(status)) : Value(LogicalType::BIGINT),
-				                StringColumn(item, "CreateTime"), StringColumn(item, "UpdateTime")});
+				for (idx_t index = 0; index < size; ++index) {
+					auto item = yyjson_arr_get(catalogs, index);
+					auto id = StringColumn(item, "Id");
+					auto name = StringColumn(item, "Name");
+					auto type = StringColumn(item, "Type");
+					if (id.IsNull() || name.IsNull() || type.IsNull() || StringValue::Get(type) != catalog_type ||
+					    !seen_ids.insert(StringValue::Get(id)).second) {
+						throw IOException("Invalid DescribeCatalogs entry (RequestId: %s)", JsonString(response, "RequestId"));
+					}
+					auto status = yyjson_obj_get(item, "Status");
+					rows.push_back({Value(identity.region), std::move(id), std::move(name), std::move(type),
+					                StringColumn(item, "Comment"),
+					                yyjson_is_int(status) ? Value::BIGINT(yyjson_get_sint(status)) : Value(LogicalType::BIGINT),
+					                StringColumn(item, "CreateTime"), StringColumn(item, "UpdateTime"), Value()});
+				}
+				offset += size;
+				if (offset >= yyjson_get_uint(total)) break;
 			}
-			offset += size;
-			if (offset >= yyjson_get_uint(total)) break;
+		} catch (const IOException &error) {
+			if (context.IsInterrupted()) throw InterruptException();
+			rows.resize(start);
+			rows.push_back({Value(identity.region), Value(), Value(), Value(catalog_type), Value(),
+			                Value(LogicalType::BIGINT), Value(), Value(), Value(ErrorData(error).RawMessage())});
 		}
 	}
 	return rows;
@@ -704,13 +713,13 @@ unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &
 		names = {"name", "region", "created_at"};
 		break;
 	case Discovery::CATALOGS:
-		names = {"region", "catalog_id", "name", "type", "comment", "status", "created_at", "updated_at"};
+		names = {"region", "catalog_id", "name", "type", "comment", "status", "created_at", "updated_at", "error"};
 		break;
 	case Discovery::SCHEMAS:
-		names = {"catalog_name", "schema_name", "region"};
+		names = {"catalog_name", "schema_name", "region", "error"};
 		break;
 	case Discovery::TABLES:
-		names = {"catalog_name", "schema_name", "table_name", "region"};
+		names = {"catalog_name", "schema_name", "table_name", "region", "error"};
 		break;
 	case Discovery::PARTITIONS:
 		names = {"partition_name", "values", "location", "input_format", "serde_lib", "stored_as_subdirectories", "serde_properties", "unsupported_serde_options", "response"};
@@ -782,15 +791,28 @@ vector<vector<Value>> BrowseCatalog(ClientContext &context, Discovery kind, cons
 	if (kind == Discovery::PARTITIONS) {
 		return GetPartitions(context, client, data.catalog, data.schema, data.table, identity, internal_endpoint);
 	}
-	auto schemas = data.schema.empty() ? ListCatalogNames(context, client, data.catalog, "") : vector<string> {data.schema};
 	vector<vector<Value>> rows;
+	vector<string> schemas;
+	try {
+		schemas = data.schema.empty() ? ListCatalogNames(context, client, data.catalog, "") : vector<string> {data.schema};
+	} catch (const IOException &error) {
+		if (context.IsInterrupted()) throw InterruptException();
+		auto message = Value(ErrorData(error).RawMessage());
+		if (kind == Discovery::SCHEMAS) return {{Value(data.catalog), Value(), Value(identity.region), std::move(message)}};
+		return {{Value(data.catalog), Value(), Value(), Value(identity.region), std::move(message)}};
+	}
 	for (const auto &schema : schemas) {
 		if (kind == Discovery::SCHEMAS) {
-			rows.push_back({Value(data.catalog), Value(schema), Value(identity.region)});
+			rows.push_back({Value(data.catalog), Value(schema), Value(identity.region), Value()});
 			continue;
 		}
-		for (const auto &table : ListCatalogNames(context, client, data.catalog, schema)) {
-			rows.push_back({Value(data.catalog), Value(schema), Value(table), Value(identity.region)});
+		try {
+			for (const auto &table : ListCatalogNames(context, client, data.catalog, schema)) {
+				rows.push_back({Value(data.catalog), Value(schema), Value(table), Value(identity.region), Value()});
+			}
+		} catch (const IOException &error) {
+			if (context.IsInterrupted()) throw InterruptException();
+			rows.push_back({Value(data.catalog), Value(schema), Value(), Value(identity.region), Value(ErrorData(error).RawMessage())});
 		}
 	}
 	return rows;
