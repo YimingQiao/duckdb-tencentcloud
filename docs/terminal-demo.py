@@ -56,7 +56,7 @@ def main():
         "tencentcloud_identity": (("type",), [("CAMUser",)]),
         "cos_buckets": (("name", "region"),
                         [(f"tpch-{suffix}-{COS_APPID}", REGION) for suffix in ("data", "exports", "results")]),
-        "tclake_catalogs": (("name", "type"), [("tpch", "TCC-HIVE")]),
+        "tclake_catalogs": (("name", "type"), [("tpch", "LAKEHOUSE")]),
         "tc_schemas": (("catalog_name", "schema_name", "region"),
                            [("tpch", schema, REGION) for schema in ("sf1", "sf10")]),
         "tc_tables": (("schema_name", "table_name"), [("sf1", table) for table in TABLES]),
