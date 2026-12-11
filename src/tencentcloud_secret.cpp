@@ -14,6 +14,8 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/secret/secret.hpp"
+#include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/catalog/catalog_transaction.hpp"
 
 namespace duckdb {
 
@@ -296,6 +298,54 @@ static unique_ptr<BaseSecret> CreateCOSConfigSecret(ClientContext &context, Crea
 }
 
 #ifndef __EMSCRIPTEN__
+unique_ptr<BaseSecret> CreateTencentFederationSecret(ClientContext &context, CreateSecretInput &input) {
+	if (!Settings::Get<EnableExternalAccessSetting>(context)) {
+		throw PermissionException("Tencent credentials require external access");
+	}
+	auto source_name = GetOption(input, "source_secret");
+	auto source_storage = GetOption(input, "source_storage");
+	if (source_name.empty() && source_storage != "tencentcloud_default") {
+		throw InvalidInputException("Federation requires SOURCE_SECRET or the default Tencent Cloud identity");
+	}
+	if (!source_name.empty() && source_name == static_cast<const string &>(input.name)) {
+		throw InvalidInputException("Federation source must be a different secret");
+	}
+	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
+	auto entry = SecretManager::Get(context).GetSecretByName(transaction, source_name, source_storage);
+	if (!entry || entry->secret->GetType() != "tencentcloud") {
+		throw InvalidInputException("Federation source must be a TYPE tencentcloud secret");
+	}
+	source_storage = entry->storage_mode;
+	auto &kv = static_cast<const KeyValueSecret &>(*entry->secret);
+	auto read = [&](const char *key) {
+		auto value = kv.TryGetValue(key);
+		return value.IsNull() ? string() : value.ToString();
+	};
+	TencentCredentials source;
+	source.id = read("key_id");
+	source.key = read("secret");
+	source.token = read("session_token");
+	auto region = GetOption(input, "region", read("region"));
+	auto policy = GetOption(input, "policy");
+	auto duration = input.options.find("duration_seconds");
+	if (duration != input.options.end() && duration->second.IsNull()) {
+		throw InvalidInputException("DURATION_SECONDS cannot be NULL");
+	}
+	int32_t seconds = duration == input.options.end() ? 1800 : duration->second.GetValue<int32_t>();
+	auto credentials = GetTencentFederationToken(source, region, policy, seconds, SendTencentSTSRequest, std::time(nullptr));
+	auto secret = BuildCompatibleSecret(input, "federation", region, credentials, ResolveScopes(input));
+	secret->secret_map["expiration_epoch_ms"] = Value::BIGINT(credentials.expiration * 1000);
+	child_list_t<Value> refresh;
+	refresh.emplace_back("source_secret", Value(source_name));
+	refresh.emplace_back("source_storage", Value(source_storage));
+	refresh.emplace_back("region", Value(region));
+	refresh.emplace_back("policy", Value(policy));
+	refresh.emplace_back("duration_seconds", Value::INTEGER(seconds));
+	secret->secret_map["refresh_info"] = Value::STRUCT(std::move(refresh));
+	secret->redact_keys.insert("refresh_info");
+	return std::move(secret);
+}
+
 unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &context, CreateSecretInput &input) {
 	if (!Settings::Get<EnableExternalAccessSetting>(context)) {
 		throw PermissionException("Tencent credentials require external access");
@@ -433,6 +483,12 @@ unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &, CreateSecretInput &)
 }
 #endif
 
+#ifdef __EMSCRIPTEN__
+unique_ptr<BaseSecret> CreateTencentFederationSecret(ClientContext &, CreateSecretInput &) {
+	throw NotImplementedException("Tencent STS is unavailable in WebAssembly");
+}
+#endif
+
 void RegisterTencentSecret(ExtensionLoader &loader) {
 	SecretType cloud;
 	cloud.name = decltype(cloud.name)("tencentcloud");
@@ -464,6 +520,16 @@ void RegisterTencentSecret(ExtensionLoader &loader) {
 	provider.secret_type = "tencentcloud";
 	provider.named_parameters.erase("bucket");
 	loader.RegisterFunction(provider);
+
+	CreateSecretFunction federation;
+	federation.secret_type = "tencentcloud";
+	federation.provider = "federation";
+	federation.function = CreateTencentFederationSecret;
+	for (auto name : {"source_secret", "source_storage", "region", "policy"}) {
+		federation.named_parameters[name] = LogicalType::VARCHAR;
+	}
+	federation.named_parameters["duration_seconds"] = LogicalType::INTEGER;
+	loader.RegisterFunction(federation);
 
 	CreateSecretFunction config;
 	config.secret_type = "cos";

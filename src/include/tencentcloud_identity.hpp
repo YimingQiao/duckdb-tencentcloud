@@ -7,6 +7,7 @@ class ExtensionLoader;
 string ValidateTencentDNSLabel(const string &label, const string &key);
 void RegisterDiscovery(ExtensionLoader &);
 unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &, CreateSecretInput &);
+unique_ptr<BaseSecret> CreateTencentFederationSecret(ClientContext &, CreateSecretInput &);
 void RegisterTencentDefaultIdentity(ExtensionLoader &);
 struct TencentCloudIdentity {
 	TencentCredentials credentials;

@@ -121,6 +121,15 @@ For clusters with private network access only, set `TENCENTCLOUD_STS_ENDPOINT=st
 
 The `config` provider accepts explicit credentials. Use `CHAIN 'sts'` with `ASSUME_ROLE_ARN` to assume a CAM role, or specify an ordered chain such as `CHAIN 'env;profile;cvm_role'`.
 
+For services that require temporary credentials without a CAM role, create a
+`TYPE tencentcloud, PROVIDER federation` secret from an existing named
+Tencent Cloud secret. Supply a CAM `POLICY` JSON document and optionally
+`DURATION_SECONDS` (default 1800). The provider uses STS GetFederationToken,
+whose permissions are limited to the intersection of the source identity
+and the requested policy. It records expiration and refresh parameters.
+The standard credential chain is unchanged.
+
+
 ## Browser WebAssembly
 
 On DuckDB-Wasm 2.0.1 (exception-handling and threaded builds), the `config`

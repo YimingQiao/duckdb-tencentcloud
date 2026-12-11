@@ -39,6 +39,16 @@ void TestTencentSTS() {
 	request = BuildTencentSTSRequest(source, options, NOW);
 	Check(!HasHeader(request, "X-TC-Token: fixture-source-token"), "Unexpected token header");
 
+	const string policy = R"({"version":"2.0","statement":[]})";
+	auto federation = BuildTencentFederationRequest(source, options.region, policy, 900, NOW);
+	Check(HasHeader(federation, "X-TC-Action: GetFederationToken"), "Missing federation action");
+	Check(federation.body == R"({"Name":"duckdb","Policy":"%7B%22version%22%3A%222.0%22%2C%22statement%22%3A%5B%5D%7D","DurationSeconds":900})",
+	      "Incorrect federation policy encoding");
+	auto federated = GetTencentFederationToken(source, options.region, policy, 900,
+	    [&](const TencentSTSRequest &) { return RESPONSE; }, NOW);
+	Check(federated.token == "fixture-token" && federated.expiration == 1700001800,
+	      "Incorrect federation credentials");
+
 	int calls = 0;
 	auto transport = [&](const TencentSTSRequest &) {
 		++calls;

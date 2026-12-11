@@ -88,9 +88,8 @@ static string Sign(const string &key, const string &value) {
 	return string(reinterpret_cast<const char *>(digest), size);
 }
 
-TencentSTSRequest BuildTencentSTSRequest(const TencentCredentials &source, const TencentSTSOptions &options,
-                                        int64_t timestamp) {
-	ValidateTencentSTSOptions(options);
+static TencentSTSRequest SignSTSRequest(const TencentCredentials &source, const string &region,
+                                        const string &action, string body, int64_t timestamp) {
 	if (source.id.empty() || source.key.empty() || !ValidCharacters(source.id, "_-") ||
 	    source.token.find_first_of("\r\n\0", 0, 3) != string::npos) {
 		throw InvalidInputException("Invalid source credentials for Tencent STS");
@@ -107,6 +106,34 @@ TencentSTSRequest BuildTencentSTSRequest(const TencentCredentials &source, const
 		throw IOException("Invalid timestamp for Tencent STS");
 	}
 
+	TencentSTSRequest request;
+	request.body = std::move(body);
+
+	// Tencent Cloud API 3.0 TC3-HMAC-SHA256, signing the POST body and mandatory headers.
+	const string content_type = "application/json; charset=utf-8";
+	const string signed_headers = "content-type;host;x-tc-action";
+	const string canonical_request = "POST\n/\n\ncontent-type:" + content_type + "\nhost:" + STS_HOST +
+	                                 "\nx-tc-action:" + StringUtil::Lower(action) + "\n\n" + signed_headers + "\n" + Hash(request.body);
+	const string credential_scope = string(date) + "/sts/tc3_request";
+	const string string_to_sign = "TC3-HMAC-SHA256\n" + std::to_string(timestamp) + "\n" + credential_scope +
+	                              "\n" + Hash(canonical_request);
+	const auto signing_key = Sign(Sign(Sign("TC3" + source.key, date), "sts"), "tc3_request");
+	const auto signature = Sign(signing_key, string_to_sign);
+	const auto authorization = "TC3-HMAC-SHA256 Credential=" + source.id + "/" + credential_scope +
+	                           ", SignedHeaders=" + signed_headers + ", Signature=" +
+	                           Hex(reinterpret_cast<const unsigned char *>(signature.data()), signature.size());
+	request.headers = {"Content-Type: " + content_type, string("Host: ") + STS_HOST, "X-TC-Action: " + action,
+	                   "X-TC-Version: 2018-08-13", "X-TC-Region: " + region,
+	                   "X-TC-Timestamp: " + std::to_string(timestamp), "Authorization: " + authorization};
+	if (!source.token.empty()) {
+		request.headers.push_back("X-TC-Token: " + source.token);
+	}
+	return request;
+}
+
+TencentSTSRequest BuildTencentSTSRequest(const TencentCredentials &source, const TencentSTSOptions &options,
+                                        int64_t timestamp) {
+	ValidateTencentSTSOptions(options);
 	// All interpolated values are restricted to the validated ASCII sets above.
 	TencentSTSRequest request;
 	request.body = "{\"RoleArn\":\"" + options.role_arn + "\",\"RoleSessionName\":\"" +
@@ -116,26 +143,39 @@ TencentSTSRequest BuildTencentSTSRequest(const TencentCredentials &source, const
 	}
 	request.body += "}";
 
-	// Tencent Cloud API 3.0 TC3-HMAC-SHA256, signing the POST body and mandatory headers.
-	const string content_type = "application/json; charset=utf-8";
-	const string signed_headers = "content-type;host;x-tc-action";
-	const string canonical_request = "POST\n/\n\ncontent-type:" + content_type + "\nhost:" + STS_HOST +
-	                                 "\nx-tc-action:assumerole\n\n" + signed_headers + "\n" + Hash(request.body);
-	const string credential_scope = string(date) + "/sts/tc3_request";
-	const string string_to_sign = "TC3-HMAC-SHA256\n" + std::to_string(timestamp) + "\n" + credential_scope +
-	                              "\n" + Hash(canonical_request);
-	const auto signing_key = Sign(Sign(Sign("TC3" + source.key, date), "sts"), "tc3_request");
-	const auto signature = Sign(signing_key, string_to_sign);
-	const auto authorization = "TC3-HMAC-SHA256 Credential=" + source.id + "/" + credential_scope +
-	                           ", SignedHeaders=" + signed_headers + ", Signature=" +
-	                           Hex(reinterpret_cast<const unsigned char *>(signature.data()), signature.size());
-	request.headers = {"Content-Type: " + content_type, string("Host: ") + STS_HOST, "X-TC-Action: AssumeRole",
-	                   "X-TC-Version: 2018-08-13", "X-TC-Region: " + options.region,
-	                   "X-TC-Timestamp: " + std::to_string(timestamp), "Authorization: " + authorization};
+	return SignSTSRequest(source, options.region, "AssumeRole", std::move(request.body), timestamp);
+}
+
+TencentSTSRequest BuildTencentFederationRequest(const TencentCredentials &source, const string &region,
+                                                const string &policy, int32_t duration, int64_t timestamp) {
 	if (!source.token.empty()) {
-		request.headers.push_back("X-TC-Token: " + source.token);
+		throw InvalidInputException("GetFederationToken requires permanent source credentials");
 	}
-	return request;
+	if (region.empty() || region.size() > 63 || region.front() == '-' || region.back() == '-' ||
+	    !ValidCharacters(region, "-") || region != StringUtil::Lower(region) || duration < 1 || duration > 7200) {
+		throw InvalidInputException("Invalid federation region or duration");
+	}
+	if (policy.empty() || policy.size() > 8192) {
+		throw InvalidInputException("POLICY must contain a bounded CAM policy JSON document");
+	}
+	std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(yyjson_read(policy.data(), policy.size(), 0),
+	                                                          yyjson_doc_free);
+	if (!doc || !yyjson_is_obj(yyjson_doc_get_root(doc.get()))) {
+		throw InvalidInputException("POLICY must contain a CAM policy JSON object");
+	}
+	// STS requires a URL-encoded policy inside the JSON request.
+	string encoded;
+	for (unsigned char c : policy) {
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+		    c == '-' || c == '_' || c == '.' || c == '~') {
+			encoded.push_back(static_cast<char>(c));
+		} else {
+			encoded += "%" + StringUtil::Upper(Hex(&c, 1));
+		}
+	}
+	auto body = "{\"Name\":\"duckdb\",\"Policy\":\"" + encoded +
+	            "\",\"DurationSeconds\":" + std::to_string(duration) + "}";
+	return SignSTSRequest(source, region, "GetFederationToken", std::move(body), timestamp);
 }
 
 static string ReadRequiredString(yyjson_val *object, const char *key) {
@@ -146,7 +186,7 @@ static string ReadRequiredString(yyjson_val *object, const char *key) {
 	return string(yyjson_get_str(value), yyjson_get_len(value));
 }
 
-static TencentCredentials ParseSTSResponse(const string &response, int64_t timestamp) {
+static TencentCredentials ParseSTSResponse(const string &response, int64_t timestamp, const char *operation = "AssumeRole") {
 	if (response.size() > MAX_RESPONSE_SIZE) {
 		throw IOException("Tencent STS response is too large");
 	}
@@ -163,10 +203,10 @@ static TencentCredentials ParseSTSResponse(const string &response, int64_t times
 		auto code_value = yyjson_obj_get(error, "Code");
 		string code = yyjson_is_str(code_value) ? string(yyjson_get_str(code_value), yyjson_get_len(code_value)) : "";
 		if (!code.empty() && code.size() <= 128 && ValidCharacters(code, "._-")) {
-			throw IOException("Tencent STS AssumeRole failed (%s); check source credentials, role trust and permissions",
-			                  code);
+			throw IOException("Tencent STS %s failed (%s); check source credentials and permissions",
+			                  operation, code);
 		}
-		throw IOException("Tencent STS AssumeRole failed; check source credentials, role trust and permissions");
+		throw IOException("Tencent STS %s failed; check source credentials and permissions", operation);
 	}
 	auto credentials = yyjson_obj_get(envelope, "Credentials");
 	if (!yyjson_is_obj(credentials)) {
@@ -190,6 +230,13 @@ static TencentCredentials ParseSTSResponse(const string &response, int64_t times
 TencentCredentials AssumeTencentRole(const TencentCredentials &source, const TencentSTSOptions &options,
                                      const TencentSTSTransport &transport, int64_t timestamp) {
 	return ParseSTSResponse(transport(BuildTencentSTSRequest(source, options, timestamp)), timestamp);
+}
+
+TencentCredentials GetTencentFederationToken(const TencentCredentials &source, const string &region,
+                                             const string &policy, int32_t duration,
+                                             const TencentSTSTransport &transport, int64_t timestamp) {
+	return ParseSTSResponse(transport(BuildTencentFederationRequest(source, region, policy, duration, timestamp)),
+	                        timestamp, "GetFederationToken");
 }
 
 TencentCredentials AssumeTencentWebIdentity(const TencentSTSOptions &options, const string &provider_id,

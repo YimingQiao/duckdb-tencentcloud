@@ -55,11 +55,14 @@ static unique_ptr<BaseSecret> Refresh(ClientContext &context, const KeyValueSecr
 	CreateSecretInput input;
 	input.type = "tencentcloud";
 	input.name = secret.GetName();
-	input.provider = "credential_chain";
+	input.provider = secret.GetProvider();
 	auto &fields = StructValue::GetChildren(info);
 	auto &types = StructType::GetChildTypes(info.type());
 	for (idx_t i = 0; i < fields.size(); i++) {
 		input.options[static_cast<const string &>(types[i].first)] = fields[i];
+	}
+	if (secret.GetProvider() == "federation") {
+		return CreateTencentFederationSecret(context, input);
 	}
 	return CreateTencentSecret(context, input);
 }
