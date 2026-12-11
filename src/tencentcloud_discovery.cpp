@@ -285,32 +285,36 @@ vector<vector<Value>> ListCatalogs(ClientContext &context, const TencentCloudIde
 	auto client = MakeClient("dlc", "2021-01-25", identity, internal_endpoint);
 	vector<vector<Value>> rows;
 	unordered_set<string> seen_ids;
-	while (true) {
-		auto payload = "{\"Type\":\"LAKEHOUSE\",\"Limit\":100,\"Offset\":" + std::to_string(rows.size()) + "}";
-		auto doc = CallAPI(context, client, "DescribeCatalogs", payload);
-		auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
-		auto catalogs = yyjson_obj_get(response, "Catalogs");
-		auto total = yyjson_obj_get(response, "Total");
-		auto size = yyjson_arr_size(catalogs);
-		if (!yyjson_is_uint(total) || (!yyjson_is_arr(catalogs) && !yyjson_is_null(catalogs)) ||
-		    (size == 0 && rows.size() < yyjson_get_uint(total))) {
-			throw IOException("Invalid DescribeCatalogs page (RequestId: %s)", JsonString(response, "RequestId"));
-		}
-		for (idx_t index = 0; index < size; ++index) {
-			auto item = yyjson_arr_get(catalogs, index);
-			auto id = StringColumn(item, "Id");
-			auto name = StringColumn(item, "Name");
-			auto type = StringColumn(item, "Type");
-			if (id.IsNull() || name.IsNull() || type.IsNull() || StringValue::Get(type) != "LAKEHOUSE" || !seen_ids.insert(StringValue::Get(id)).second) {
-				throw IOException("Invalid DescribeCatalogs entry (RequestId: %s)", JsonString(response, "RequestId"));
+	for (auto catalog_type : {"LAKEHOUSE", "VOLUME"}) {
+		idx_t offset = 0;
+		while (true) {
+			auto payload = "{\"Type\":\"" + string(catalog_type) + "\",\"Limit\":100,\"Offset\":" + std::to_string(offset) + "}";
+			auto doc = CallAPI(context, client, "DescribeCatalogs", payload);
+			auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
+			auto catalogs = yyjson_obj_get(response, "Catalogs");
+			auto total = yyjson_obj_get(response, "Total");
+			auto size = yyjson_arr_size(catalogs);
+			if (!yyjson_is_uint(total) || (!yyjson_is_arr(catalogs) && !yyjson_is_null(catalogs)) ||
+			    (size == 0 && offset < yyjson_get_uint(total))) {
+				throw IOException("Invalid DescribeCatalogs page (RequestId: %s)", JsonString(response, "RequestId"));
 			}
-			rows.push_back({std::move(id), std::move(name), std::move(type), Value(identity.region),
-			                StringColumn(item, "CreateTime"), StringColumn(item, "UpdateTime"), RawResponse(item)});
-		}
-		if (rows.size() >= yyjson_get_uint(total)) {
-			return rows;
+			for (idx_t index = 0; index < size; ++index) {
+				auto item = yyjson_arr_get(catalogs, index);
+				auto id = StringColumn(item, "Id");
+				auto name = StringColumn(item, "Name");
+				auto type = StringColumn(item, "Type");
+				if (id.IsNull() || name.IsNull() || type.IsNull() || StringValue::Get(type) != catalog_type ||
+				    !seen_ids.insert(StringValue::Get(id)).second) {
+					throw IOException("Invalid DescribeCatalogs entry (RequestId: %s)", JsonString(response, "RequestId"));
+				}
+				rows.push_back({std::move(id), std::move(name), std::move(type), Value(identity.region),
+				                StringColumn(item, "CreateTime"), StringColumn(item, "UpdateTime"), RawResponse(item)});
+			}
+			offset += size;
+			if (offset >= yyjson_get_uint(total)) break;
 		}
 	}
+	return rows;
 }
 
 string CatalogPayload(const string &catalog, const string &schema, const string &table, optional_idx offset) {
