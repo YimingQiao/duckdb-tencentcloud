@@ -307,8 +307,11 @@ vector<vector<Value>> ListCatalogs(ClientContext &context, const TencentCloudIde
 				    !seen_ids.insert(StringValue::Get(id)).second) {
 					throw IOException("Invalid DescribeCatalogs entry (RequestId: %s)", JsonString(response, "RequestId"));
 				}
-				rows.push_back({std::move(id), std::move(name), std::move(type), Value(identity.region),
-				                StringColumn(item, "CreateTime"), StringColumn(item, "UpdateTime"), RawResponse(item)});
+				auto status = yyjson_obj_get(item, "Status");
+				rows.push_back({Value(identity.region), std::move(id), std::move(name), std::move(type),
+				                StringColumn(item, "Comment"),
+				                yyjson_is_int(status) ? Value::BIGINT(yyjson_get_sint(status)) : Value(LogicalType::BIGINT),
+				                StringColumn(item, "CreateTime"), StringColumn(item, "UpdateTime")});
 			}
 			offset += size;
 			if (offset >= yyjson_get_uint(total)) break;
@@ -350,15 +353,10 @@ string SchemaPayload(const string &catalog, const string &schema) {
 	return payload.get();
 }
 
-struct CatalogName {
-	string name;
-	Value response;
-};
-
-vector<CatalogName> ListCatalogNames(ClientContext &context, DiscoveryClient &client, const string &catalog, const string &schema) {
+vector<string> ListCatalogNames(ClientContext &context, DiscoveryClient &client, const string &catalog, const string &schema) {
 	auto action = schema.empty() ? "DescribeSchemaNamesPage" : "DescribeCatalogTableNamesPage";
 	auto field = schema.empty() ? "SchemaNames" : "TableNames";
-	vector<CatalogName> names;
+	vector<string> names;
 	unordered_set<string> seen_names;
 	while (true) {
 		auto doc = CallAPI(context, client, action, CatalogPayload(catalog, schema, "", optional_idx(names.size())));
@@ -376,7 +374,7 @@ vector<CatalogName> ListCatalogNames(ClientContext &context, DiscoveryClient &cl
 				throw IOException("Invalid or repeated name in %s page (RequestId: %s)", action,
 				                  JsonString(response, "RequestId"));
 			}
-			names.push_back({std::move(name), RawResponse(yyjson_arr_get(entries, i))});
+			names.push_back(std::move(name));
 		}
 		if (names.size() >= yyjson_get_uint(total)) {
 			return names;
@@ -706,13 +704,13 @@ unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &
 		names = {"name", "region", "created_at"};
 		break;
 	case Discovery::CATALOGS:
-		names = {"catalog_id", "name", "type", "region", "created_at", "updated_at", "response"};
+		names = {"region", "catalog_id", "name", "type", "comment", "status", "created_at", "updated_at"};
 		break;
 	case Discovery::SCHEMAS:
-		names = {"catalog_name", "schema_name", "region", "response"};
+		names = {"catalog_name", "schema_name", "region"};
 		break;
 	case Discovery::TABLES:
-		names = {"catalog_name", "schema_name", "table_name", "region", "response"};
+		names = {"catalog_name", "schema_name", "table_name", "region"};
 		break;
 	case Discovery::PARTITIONS:
 		names = {"partition_name", "values", "location", "input_format", "serde_lib", "stored_as_subdirectories", "serde_properties", "unsupported_serde_options", "response"};
@@ -734,6 +732,8 @@ unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &
 	types.assign(names.size(), LogicalType::VARCHAR);
 	if (kind == Discovery::BUCKETS) {
 		types.back() = LogicalType::TIMESTAMP_TZ;
+	} else if (kind == Discovery::CATALOGS) {
+		types[5] = LogicalType::BIGINT;
 	} else if (kind == Discovery::TABLE_INFO || kind == Discovery::TABLE_INFOS) {
 		types[10] = LogicalType::LIST(CatalogColumnType());
 		types[12] = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
@@ -782,15 +782,15 @@ vector<vector<Value>> BrowseCatalog(ClientContext &context, Discovery kind, cons
 	if (kind == Discovery::PARTITIONS) {
 		return GetPartitions(context, client, data.catalog, data.schema, data.table, identity, internal_endpoint);
 	}
-	auto schemas = data.schema.empty() ? ListCatalogNames(context, client, data.catalog, "") : vector<CatalogName> {{data.schema, Value()}};
+	auto schemas = data.schema.empty() ? ListCatalogNames(context, client, data.catalog, "") : vector<string> {data.schema};
 	vector<vector<Value>> rows;
 	for (const auto &schema : schemas) {
 		if (kind == Discovery::SCHEMAS) {
-			rows.push_back({Value(data.catalog), Value(schema.name), Value(identity.region), schema.response});
+			rows.push_back({Value(data.catalog), Value(schema), Value(identity.region)});
 			continue;
 		}
-		for (const auto &table : ListCatalogNames(context, client, data.catalog, schema.name)) {
-			rows.push_back({Value(data.catalog), Value(schema.name), Value(table.name), Value(identity.region), table.response});
+		for (const auto &table : ListCatalogNames(context, client, data.catalog, schema)) {
+			rows.push_back({Value(data.catalog), Value(schema), Value(table), Value(identity.region)});
 		}
 	}
 	return rows;

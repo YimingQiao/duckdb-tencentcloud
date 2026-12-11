@@ -387,7 +387,7 @@ class DiscoveryTests(unittest.TestCase):
     def test_raw_metadata(self):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
         rows = self.run_sql(
-            """SELECT json_extract_string(response, '$.Name') FROM tclake_catalogs() ORDER BY name;
+            """SELECT name FROM tclake_catalogs() ORDER BY name;
                SELECT json_extract_string(response, '$.Table.Properties[2].Value')
                FROM tclake_table_info('catalog','sales','orders');
                SELECT json_extract_string(response, '$.Sds.Location')
@@ -395,8 +395,8 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(rows, [["catalog-0"], ["catalog-1"], ["zstd"],
                                 ["cosn://fixture/table/dt=0"], ["cosn://fixture/table/dt=1"]])
         rows = self.run_sql(
-            """SELECT json_extract_string(response,'$.Name') FROM tclake_schemas('catalog') ORDER BY schema_name;
-               SELECT json_extract_string(response,'$.Name') FROM tclake_tables('catalog','sales') ORDER BY table_name;""", **env)
+            """SELECT schema_name FROM tclake_schemas('catalog') ORDER BY schema_name;
+               SELECT table_name FROM tclake_tables('catalog','sales') ORDER BY table_name;""", **env)
         self.assertEqual(rows, [["default"], ["sales"], ["nation"], ["orders"]])
         self.server.mode = "bad_metadata"
         result = self.execute("FROM tclake_table_info('catalog','sales','orders');", **env)
