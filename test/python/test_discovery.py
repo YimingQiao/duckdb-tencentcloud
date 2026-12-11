@@ -294,9 +294,9 @@ class DiscoveryTests(unittest.TestCase):
         setup = ("CREATE SECRET tc (TYPE tencentcloud, PROVIDER config, KEY_ID 'fixture-id', SECRET 'fixture-key', "
                  "SESSION_TOKEN 'fixture-token', REGION 'ap-shanghai'); ")
         rows = self.run_sql(
-            """SELECT schema_name FROM tc_schemas('cat"alog', secret := 'tc') ORDER BY 1;
-               SELECT table_name FROM tc_tables('cat"alog', 'sales', secret := 'tc') ORDER BY 1;
-               SELECT schema_name, table_name FROM tc_tables('cat"alog', secret := 'tc') ORDER BY 1, 2;""",
+            """SELECT schema_name FROM tclake_schemas('cat"alog', secret := 'tc') ORDER BY 1;
+               SELECT table_name FROM tclake_tables('cat"alog', 'sales', secret := 'tc') ORDER BY 1;
+               SELECT schema_name, table_name FROM tclake_tables('cat"alog', secret := 'tc') ORDER BY 1, 2;""",
             prefix=setup)
         self.assertEqual(rows[-6:], [["default"], ["sales"], ["nation"], ["orders"],
                                      ["sales", "nation"], ["sales", "orders"]])
@@ -315,9 +315,9 @@ class DiscoveryTests(unittest.TestCase):
         rows = self.run_sql(
             """SELECT table_format, metadata_location, manifest_location IS NULL, columns[1].name,
                       columns[1].type_text, columns[1].nullable, columns[1].is_primary_key, request_id
-               FROM tc_table_info('catalog', 'sales', 'orders', region := 'ap-shanghai');
+               FROM tclake_table_info('catalog', 'sales', 'orders', region := 'ap-shanghai');
                SELECT table_format, metadata_location IS NULL, manifest_location, len(columns)
-               FROM tc_table_info('catalog', 'sales', 'lance');""", **env)
+               FROM tclake_table_info('catalog', 'sales', 'lance');""", **env)
         self.assertEqual(rows, [["TCIceberg", "cosn://fixture/metadata.json", "true", "id", "int",
                                  "false", "true", "table-ok"],
                                 ["Lance", "true", "manifest.lance", "0"]])
@@ -328,10 +328,10 @@ class DiscoveryTests(unittest.TestCase):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
         rows = self.run_sql(
             """SELECT hive_properties['parquet.compression'], hive_properties['field.delim']
-               FROM tc_table_info('catalog', 'sales', 'orders');
+               FROM tclake_table_info('catalog', 'sales', 'orders');
                SELECT partition_name, values[1], location, serde_properties['field.delim'],
                       unsupported_serde_options
-               FROM tc_table_partitions('catalog', 'sales', 'orders')
+               FROM tclake_table_partitions('catalog', 'sales', 'orders')
                ORDER BY partition_name;""", **env)
         self.assertEqual(rows, [["zstd", "9"],
                                 ["dt=0", "0", "cosn://fixture/table/dt=0", "9", "false"],
@@ -340,7 +340,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual([x["Offset"] for x in partition_calls], [0, 1])
         self.assertEqual(partition_calls[0]["DatasourceConnectionName"], "catalog")
         self.server.mode = "denied"
-        result = self.execute("SELECT * FROM tc_table_partitions('catalog','sales','orders');", **env)
+        result = self.execute("SELECT * FROM tclake_table_partitions('catalog','sales','orders');", **env)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("UnauthorizedOperation", result.stderr)
 
@@ -348,7 +348,7 @@ class DiscoveryTests(unittest.TestCase):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
         rows = self.run_sql(
             """CALL enable_logging('TencentCloudAPI', storage='memory');
-               SELECT count(*) FROM tc_table_partitions('catalog','sales','orders');
+               SELECT count(*) FROM tclake_table_partitions('catalog','sales','orders');
                SELECT count(*), count(request_id), bool_and(success)
                FROM duckdb_logs_parsed('TencentCloudAPI')
                WHERE operation='DescribeDMSPartitions';""", **env)
@@ -389,21 +389,21 @@ class DiscoveryTests(unittest.TestCase):
         rows = self.run_sql(
             """SELECT json_extract_string(response, '$.Name') FROM tclake_catalogs() ORDER BY name;
                SELECT json_extract_string(response, '$.Table.Properties[2].Value')
-               FROM tc_table_info('catalog','sales','orders');
+               FROM tclake_table_info('catalog','sales','orders');
                SELECT json_extract_string(response, '$.Sds.Location')
-               FROM tc_table_partitions('catalog','sales','orders') ORDER BY partition_name;""", **env)
+               FROM tclake_table_partitions('catalog','sales','orders') ORDER BY partition_name;""", **env)
         self.assertEqual(rows, [["catalog-0"], ["catalog-1"], ["zstd"],
                                 ["cosn://fixture/table/dt=0"], ["cosn://fixture/table/dt=1"]])
         rows = self.run_sql(
-            """SELECT json_extract_string(response,'$.Name') FROM tc_schemas('catalog') ORDER BY schema_name;
-               SELECT json_extract_string(response,'$.Name') FROM tc_tables('catalog','sales') ORDER BY table_name;""", **env)
+            """SELECT json_extract_string(response,'$.Name') FROM tclake_schemas('catalog') ORDER BY schema_name;
+               SELECT json_extract_string(response,'$.Name') FROM tclake_tables('catalog','sales') ORDER BY table_name;""", **env)
         self.assertEqual(rows, [["default"], ["sales"], ["nation"], ["orders"]])
         self.server.mode = "bad_metadata"
-        result = self.execute("FROM tc_table_info('catalog','sales','orders');", **env)
+        result = self.execute("FROM tclake_table_info('catalog','sales','orders');", **env)
         self.assertNotEqual(result.returncode, 0)
         rows = self.run_sql(
             """SELECT json_extract_string(response,'$.Table.Columns[0].Type')
-               FROM tc_get_table_response('catalog','sales','orders');""", **env)
+               FROM tclake_get_table_response('catalog','sales','orders');""", **env)
         self.assertEqual(rows, [["unsupported"]])
 
     def test_duckdb_http_transport(self):
@@ -443,20 +443,20 @@ class DiscoveryTests(unittest.TestCase):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
         rows = self.run_sql(
             """SELECT schema_name, location, json_extract_string(response,'$.Asset.Owner')
-               FROM tc_get_schema_response('catalog','sales');""", **env)
+               FROM tclake_get_schema_response('catalog','sales');""", **env)
         self.assertEqual(rows, [["sales", "cos://fixture/schema", "fixture"]])
         self.assertEqual(self.server.calls[-1][1], {"DatasourceConnectionName": "catalog", "Name": "sales", "SchemaName": "sales"})
         self.server.calls.clear()
         self.server.mode = "batch_tables"
         self.server.barrier = threading.Barrier(2)
         rows = self.run_sql(
-            """SELECT table_name, table_format FROM tc_table_infos('catalog','sales',['orders','lance'])
+            """SELECT table_name, table_format FROM tclake_table_infos('catalog','sales',['orders','lance'])
                ORDER BY table_name;""", **env)
         self.assertEqual(rows, [["lance", "Lance"], ["orders", "TCIceberg"]])
         self.assertEqual(sorted(call[1]["TableName"] for call in self.server.calls), ["lance", "orders"])
         self.server.mode = "ok"
         for arg in ("NULL", "['orders','orders']", "['orders',NULL]"):
-            result = self.execute(f"FROM tc_table_infos('catalog','sales',{arg});", **env)
+            result = self.execute(f"FROM tclake_table_infos('catalog','sales',{arg});", **env)
             self.assertNotEqual(result.returncode, 0)
 
     def test_parallel_partition_pages(self):
@@ -466,37 +466,37 @@ class DiscoveryTests(unittest.TestCase):
         rows = self.run_sql(
             """SET tencentcloud_partition_page_parallelism=2;
                SELECT count(*),count(DISTINCT partition_name)
-               FROM tc_table_partitions('catalog','sales','orders');""", **env)
+               FROM tclake_table_partitions('catalog','sales','orders');""", **env)
         self.assertEqual(rows, [["250", "250"]])
         self.assertEqual(sorted(call[1]["Offset"] for call in self.server.calls), [0, 100, 200])
         for mode, expected in (("short_parallel", "page changed"), ("duplicate_parallel", "Repeated DMS partition")):
             self.server.mode = mode
             self.server.calls.clear()
             self.server.barrier = threading.Barrier(2)
-            result = self.execute("SET tencentcloud_partition_page_parallelism=2; FROM tc_table_partitions('catalog','sales','orders');", **env)
+            result = self.execute("SET tencentcloud_partition_page_parallelism=2; FROM tclake_table_partitions('catalog','sales','orders');", **env)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(expected, result.stderr)
         self.server.mode = "ok"
         self.server.calls.clear()
-        rows = self.run_sql("SET tencentcloud_partition_page_parallelism=2; SELECT count(*) FROM tc_table_partitions('catalog','sales','orders');", **env)
+        rows = self.run_sql("SET tencentcloud_partition_page_parallelism=2; SELECT count(*) FROM tclake_table_partitions('catalog','sales','orders');", **env)
         self.assertEqual(rows, [["2"]])
         self.assertEqual([call[1]["Offset"] for call in self.server.calls], [0, 1])
 
     def test_catalog_navigation_validation_and_errors(self):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
-        for sql in ("FROM tc_schemas(NULL);", "FROM tc_tables('catalog', '');",
-                    "FROM tc_table_info('catalog', 'sales', NULL);"):
+        for sql in ("FROM tclake_schemas(NULL);", "FROM tclake_tables('catalog', '');",
+                    "FROM tclake_table_info('catalog', 'sales', NULL);"):
             result = self.execute(sql, **env)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("non-empty name", result.stderr)
         self.assertEqual(self.server.calls, [])
         self.server.mode = "denied"
-        result = self.execute("FROM tc_table_info('catalog', 'sales', 'orders');", **env)
+        result = self.execute("FROM tclake_table_info('catalog', 'sales', 'orders');", **env)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("UnauthorizedOperation", result.stderr)
         self.assertIn("table-denied", result.stderr)
         self.server.mode = "repeat"
-        result = self.execute("FROM tc_tables('catalog', 'sales');", **env)
+        result = self.execute("FROM tclake_tables('catalog', 'sales');", **env)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("repeated name", result.stderr)
         self.assertIn("names-ok", result.stderr)
