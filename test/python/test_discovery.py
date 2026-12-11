@@ -67,18 +67,16 @@ class Service(BaseHTTPRequestHandler):
             expires = int(time.time()) + (30 if number == 1 else 3600)
             self.reply({"ExpiredTime": expires, "Credentials": {"TmpSecretId": f"id-{number}",
                         "TmpSecretKey": f"key-{number}", "Token": f"token-{number}"}})
-        elif action == "DescribeCatalogs":
-            offset = payload["Offset"]
+        elif action == "DescribeTccCatalogs":
             if self.server.mode == "retry_fail" or (
-                self.server.mode == "retry_once" and offset == 0 and
-                sum(c[0] == action for c in self.server.calls) == 1
+                self.server.mode == "retry_once" and sum(c[0] == action for c in self.server.calls) == 1
             ):
                 self.reply({"Error": {"Code": "InternalError"}, "RequestId": "catalog-retry"}, status=503)
             elif self.server.mode == "empty":
-                self.reply({"Catalogs": [], "Total": 0})
+                self.reply({"TccCatalogSet": [], "Total": 0})
             else:
-                self.reply({"Catalogs": [{"Id": str(offset), "Name": f"catalog-{offset}",
-                            "Type": ("LAKEHOUSE", "VOLUME")[offset]}], "Total": 2})
+                self.reply({"TccCatalogSet": [{"Id": str(i), "Name": f"catalog-{i}",
+                            "Type": "TCC-HIVE"} for i in range(2)], "Total": 2})
         elif action in ("DescribeSchemaNamesPage", "DescribeCatalogTableNamesPage"):
             field, names = (("SchemaNames", ["default", "sales"]) if action == "DescribeSchemaNamesPage"
                             else ("TableNames", ["orders", "nation"] if payload["SchemaName"] == "sales" else []))
@@ -242,7 +240,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(self.server.calls, [])
 
     def test_listing_and_loading_are_offline(self):
-        rows = self.run_sql("SELECT count(*) FROM duckdb_secrets(); EXPLAIN SELECT * FROM tc_catalogs();",
+        rows = self.run_sql("SELECT count(*) FROM duckdb_secrets(); EXPLAIN SELECT * FROM tclake_catalogs();",
                             TCCLI_PROFILE="fixture")
         self.assertEqual(rows[0], ["0"])
         self.assertEqual(self.server.calls, [])
@@ -261,20 +259,19 @@ class DiscoveryTests(unittest.TestCase):
                "TENCENTCLOUD_TOKEN": "fixture-token"}
         rows = self.run_sql("SET TimeZone='UTC'; SELECT name, region, created_at FROM cos_buckets(); "
                             "SELECT count(*) FROM cos_buckets(region := 'ap-shanghai'); "
-                            "SELECT type FROM tc_catalogs();", **env)
+                            "SELECT type FROM tclake_catalogs();", **env)
         self.assertEqual(rows[:2], [[name + "-1250000000", REGION, "2025-01-01 01:23:45+00"]
                                     for name in ("first", "second")])
-        self.assertEqual(rows[2:], [["2"], ["LAKEHOUSE"], ["VOLUME"]])
+        self.assertEqual(rows[2:], [["2"], ["TCC-HIVE"], ["TCC-HIVE"]])
         calls = self.server.calls
         self.assertTrue(all(call[2] == "fixture-token" for call in calls))
         self.assertNotIn("region", calls[0][1])
         self.assertEqual(calls[1][1]["marker"], ["next&+"])
         self.assertEqual(calls[2][1]["region"], [REGION])
-        self.assertEqual(calls[4][1], {"Limit": 100, "Offset": 0})
-        self.assertEqual(calls[5][1], {"Limit": 100, "Offset": 1})
+        self.assertEqual(calls[4][1], {})
         self.server.mode = "empty"
         self.assertEqual(self.run_sql("SELECT count(*) FROM cos_buckets(); "
-                                      "SELECT count(*) FROM tc_catalogs();", **env), [["0"], ["0"]])
+                                      "SELECT count(*) FROM tclake_catalogs();", **env), [["0"], ["0"]])
 
     def test_errors_preserve_service_codes(self):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
@@ -358,19 +355,19 @@ class DiscoveryTests(unittest.TestCase):
         self.server.mode = "retry_once"
         rows = self.run_sql(
             """CALL enable_logging('TencentCloudAPI', storage='memory');
-               SELECT count(*) FROM tc_catalogs();
+               SELECT count(*) FROM tclake_catalogs();
                SELECT attempt, will_retry, retry_delay_ms, success, error_code, request_id
                FROM duckdb_logs_parsed('TencentCloudAPI')
-               WHERE operation='DescribeCatalogs' ORDER BY timestamp;""", **env)
-        self.assertEqual(rows[-4:], [
+               WHERE operation='DescribeTccCatalogs' ORDER BY timestamp;""", **env)
+        self.assertEqual(rows[-3:], [
             ["2"], ["1", "true", "100", "false", "InternalError", "catalog-retry"],
-            ["2", "false", "0", "true", "NULL", "NULL"], ["1", "false", "0", "true", "NULL", "NULL"]
+            ["2", "false", "0", "true", "NULL", "NULL"]
         ])
-        self.assertEqual([call[1]["Offset"] for call in self.server.calls], [0, 0, 1])
+        self.assertEqual([call[1] for call in self.server.calls], [{}, {}])
         self.server.mode = "retry_fail"
         for retries in (0, 2):
             self.server.calls.clear()
-            result = self.execute(f"SET tencentcloud_api_max_retries={retries}; FROM tc_catalogs();", **env)
+            result = self.execute(f"SET tencentcloud_api_max_retries={retries}; FROM tclake_catalogs();", **env)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("InternalError", result.stderr)
             self.assertIn("catalog-retry", result.stderr)
@@ -385,7 +382,7 @@ class DiscoveryTests(unittest.TestCase):
     def test_raw_metadata(self):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
         rows = self.run_sql(
-            """SELECT json_extract_string(response, '$.Name') FROM tc_catalogs() ORDER BY name;
+            """SELECT json_extract_string(response, '$.Name') FROM tclake_catalogs() ORDER BY name;
                SELECT json_extract_string(response, '$.Table.Properties[2].Value')
                FROM tc_table_info('catalog','sales','orders');
                SELECT json_extract_string(response, '$.Sds.Location')
@@ -410,15 +407,15 @@ class DiscoveryTests(unittest.TestCase):
         self.server.mode = "retry_once"
         rows = self.run_sql(
             """CALL enable_logging(['HTTP','TencentCloudAPI'], storage='memory');
-               SELECT count(*) FROM tc_catalogs();
+               SELECT count(*) FROM tclake_catalogs();
                SELECT count(*), count(*) FILTER (WHERE will_retry)
                FROM duckdb_logs_parsed('TencentCloudAPI');
                SELECT count(*) FROM duckdb_logs_parsed('HTTP');
                SELECT count(*) FROM duckdb_logs() WHERE message LIKE '%fixture-id%' OR message LIKE '%fixture-token%';
                """, **env)
-        self.assertEqual(rows[-4:], [["2"], ["3", "1"], ["3"], ["0"]])
+        self.assertEqual(rows[-4:], [["2"], ["2", "1"], ["2"], ["0"]])
         self.assertTrue(all(call[2] == "fixture-token" for call in self.server.calls))
-        self.assertEqual([call[1]["Offset"] for call in self.server.calls], [0, 0, 1])
+        self.assertEqual([call[1] for call in self.server.calls], [{}, {}])
         self.server.calls.clear()
         self.server.mode = "denied"
         result = self.execute("FROM tencentcloud_identity();", **env)
@@ -431,10 +428,10 @@ class DiscoveryTests(unittest.TestCase):
         rows = self.run_sql(
             """SET tencentcloud_network_calls_via_duckdb=false;
                CALL enable_logging(['HTTP','TencentCloudAPI'], storage='memory');
-               SELECT count(*) FROM tc_catalogs();
+               SELECT count(*) FROM tclake_catalogs();
                SELECT count(*) FROM duckdb_logs_parsed('HTTP');
                SELECT count(*) FROM duckdb_logs_parsed('TencentCloudAPI');""", **env)
-        self.assertEqual(rows[-3:], [["2"], ["0"], ["2"]])
+        self.assertEqual(rows[-3:], [["2"], ["0"], ["1"]])
 
     def test_schema_response_and_table_batch(self):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}

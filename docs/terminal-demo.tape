@@ -54,7 +54,7 @@ Type "ORDER BY name;"
 Enter
 Sleep 1100ms
 
-Type "SELECT name, type FROM tc_catalogs();"
+Type "SELECT name, type FROM tclake_catalogs();"
 Enter
 Sleep 950ms
 

@@ -282,35 +282,30 @@ vector<vector<Value>> GetIdentity(ClientContext &context, const TencentCloudIden
 }
 
 vector<vector<Value>> ListCatalogs(ClientContext &context, const TencentCloudIdentity &identity, bool internal_endpoint) {
-	auto client = MakeClient("dlc", "2021-01-25", identity, internal_endpoint);
+	auto client = MakeClient("tccatalog", "2024-10-24", identity, internal_endpoint);
+	auto doc = CallAPI(context, client, "DescribeTccCatalogs", "{}");
+	auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
+	auto catalogs = yyjson_obj_get(response, "TccCatalogSet");
+	auto total = yyjson_obj_get(response, "Total");
+	auto size = yyjson_arr_size(catalogs);
+	if (!yyjson_is_uint(total) || (!yyjson_is_arr(catalogs) && !yyjson_is_null(catalogs)) ||
+	    size != yyjson_get_uint(total)) {
+		throw IOException("Invalid DescribeTccCatalogs response (RequestId: %s)", JsonString(response, "RequestId"));
+	}
 	vector<vector<Value>> rows;
 	unordered_set<string> seen_ids;
-	while (true) {
-		auto payload = "{\"Limit\":100,\"Offset\":" + std::to_string(rows.size()) + "}";
-		auto doc = CallAPI(context, client, "DescribeCatalogs", payload);
-		auto response = yyjson_obj_get(yyjson_doc_get_root(doc.get()), "Response");
-		auto catalogs = yyjson_obj_get(response, "Catalogs");
-		auto total = yyjson_obj_get(response, "Total");
-		auto size = yyjson_arr_size(catalogs);
-		if (!yyjson_is_uint(total) || (!yyjson_is_arr(catalogs) && !yyjson_is_null(catalogs)) ||
-		    (size == 0 && rows.size() < yyjson_get_uint(total))) {
-			throw IOException("Invalid DescribeCatalogs page (RequestId: %s)", JsonString(response, "RequestId"));
+	for (idx_t i = 0; i < size; i++) {
+		auto item = yyjson_arr_get(catalogs, i);
+		auto id = StringColumn(item, "Id");
+		auto name = StringColumn(item, "Name");
+		auto type = StringColumn(item, "Type");
+		if (id.IsNull() || name.IsNull() || type.IsNull() || !seen_ids.insert(StringValue::Get(id)).second) {
+			throw IOException("Invalid DescribeTccCatalogs entry (RequestId: %s)", JsonString(response, "RequestId"));
 		}
-		for (idx_t index = 0; index < size; ++index) {
-			auto item = yyjson_arr_get(catalogs, index);
-			auto id = StringColumn(item, "Id");
-			auto name = StringColumn(item, "Name");
-			auto type = StringColumn(item, "Type");
-			if (id.IsNull() || name.IsNull() || type.IsNull() || !seen_ids.insert(StringValue::Get(id)).second) {
-				throw IOException("Invalid DescribeCatalogs entry (RequestId: %s)", JsonString(response, "RequestId"));
-			}
-			rows.push_back({std::move(id), std::move(name), std::move(type), Value(identity.region),
-			                StringColumn(item, "CreateTime"), StringColumn(item, "UpdateTime"), RawResponse(item)});
-		}
-		if (rows.size() >= yyjson_get_uint(total)) {
-			return rows;
-		}
+		rows.push_back({std::move(id), std::move(name), std::move(type), Value(identity.region),
+		                StringColumn(item, "CreateTime"), StringColumn(item, "UpdateTime"), RawResponse(item)});
 	}
+	return rows;
 }
 
 string CatalogPayload(const string &catalog, const string &schema, const string &table, optional_idx offset) {
@@ -879,7 +874,7 @@ void RegisterDiscovery(ExtensionLoader &loader) {
 	    DiscoveryFunction<Discovery::TABLE_INFOS>("tc_table_infos", {"catalog", "schema", "tables"}));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::IDENTITY>("tencentcloud_identity"));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::BUCKETS>("cos_buckets"));
-	loader.RegisterFunction(DiscoveryFunction<Discovery::CATALOGS>("tc_catalogs"));
+	loader.RegisterFunction(DiscoveryFunction<Discovery::CATALOGS>("tclake_catalogs"));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::SCHEMAS>("tc_schemas", {"catalog"}));
 	TableFunctionSet tables("tc_tables");
 	tables.AddFunction(DiscoveryFunction<Discovery::TABLES>("tc_tables", {"catalog"}));
