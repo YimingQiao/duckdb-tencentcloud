@@ -389,7 +389,7 @@ class DiscoveryTests(unittest.TestCase):
         rows = self.run_sql(
             """SELECT name FROM tclake_catalogs() ORDER BY name;
                SELECT json_extract_string(response, '$.Table.Properties[2].Value')
-               FROM tclake_table_info('catalog','sales','orders');
+               FROM tclake_get_table_response('catalog','sales','orders');
                SELECT json_extract_string(response, '$.Sds.Location')
                FROM tclake_table_partitions('catalog','sales','orders') ORDER BY partition_name;""", **env)
         self.assertEqual(rows, [["catalog-0"], ["catalog-1"], ["zstd"],

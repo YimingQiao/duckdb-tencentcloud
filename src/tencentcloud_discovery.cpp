@@ -496,7 +496,7 @@ vector<vector<Value>> GetTableInfo(ClientContext &context, DiscoveryClient &clie
 	         Value::LIST(column_type, std::move(column_values)), StringColumn(response, "RequestId"),
 	         Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, std::move(property_keys), std::move(property_values)),
 	         Value::LIST(LogicalType::VARCHAR, std::move(partition_keys)), Value::BOOLEAN(unsupported_partitioning),
-	         Value::BOOLEAN(unsupported_serde_options), RawResponse(response)}};
+	         Value::BOOLEAN(unsupported_serde_options)}};
 }
 
 string PartitionPayload(const string &catalog, const string &schema, const string &table, idx_t offset) {
@@ -726,7 +726,7 @@ unique_ptr<FunctionData> BindDiscovery(ClientContext &, TableFunctionBindInput &
 		names = {"catalog_name",      "schema_name",       "table_name", "region",
 		         "table_format",      "table_type",        "comment",    "location",
 		         "metadata_location", "manifest_location", "columns",    "request_id",
-		         "hive_properties", "partition_keys", "unsupported_partitioning", "unsupported_serde_options", "response"};
+		         "hive_properties", "partition_keys", "unsupported_partitioning", "unsupported_serde_options"};
 		break;
 	}
 	types.assign(names.size(), LogicalType::VARCHAR);

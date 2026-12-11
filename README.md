@@ -198,9 +198,9 @@ credentials or request bodies.
 
 ### Raw catalog metadata
 
-Table details and partition discovery expose a `response` column containing
-the service object as JSON text. Catalog, schema and table lists return
-only their structured columns.
+Partition discovery and the direct schema/table response functions expose
+service objects as JSON text. Catalog, schema and table lists, and table
+details, return structured columns.
 For tables with metadata that cannot be normalized, use a direct response
 function:
 

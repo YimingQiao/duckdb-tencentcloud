@@ -60,7 +60,7 @@ FROM tencentcloud_identity(secret := 'tc');
 - `tclake_catalogs()` 列出所选地域的 TCLake Lakehouse 和 Volume 数据目录，返回 `region`、`catalog_id`、`name`、`type`、`comment`、`status`、`created_at` 和 `updated_at`。状态为服务返回的数值，时间字段以文本返回。[DescribeCatalogs](https://cloud.tencent.com/document/api/1342/138721), `Type=LAKEHOUSE` / `Type=VOLUME`
 - `tclake_schemas(catalog)` 列出可见的 schema，返回 `catalog_name`、`schema_name` 和 `region`。[DescribeSchemaNamesPage](https://cloud.tencent.com/document/api/1342/138720)
 - `tclake_tables(catalog[, schema])` 列出一个 schema 或所有可见 schema 中的表，返回 `catalog_name`、`schema_name`、`table_name` 和 `region`。[DescribeCatalogTableNamesPage](https://cloud.tencent.com/document/api/1342/138722)
-- `tclake_table_info(catalog, schema, table)` 返回一行表元数据，包括表格式、类型、注释、`location`、`columns` 和 `request_id`。`columns` 是结构体列表，字段为 `name`、`type`、`type_text`、`comment`、`nullable` 和 `is_primary_key`。`metadata_location` 和 `manifest_location` 取自服务端返回值。读取数据行需要相应的表扫描入口。[DescribeCatalogTableInfo](https://cloud.tencent.com/document/api/1342/138724)
+- `tclake_table_info(catalog, schema, table)` 返回一行表元数据，包括表格式、类型、注释、`location`、`columns` 和 `request_id`。`columns` 是结构体列表，字段为 `name`、`type`、`type_text`、`comment`、`nullable` 和 `is_primary_key`。`metadata_location` 和 `manifest_location` 取自服务端返回值。读取数据行需要相应的表扫描入口。 原始表元信息可通过 `tclake_get_table_response(catalog, schema, table)` 获取。[DescribeCatalogTableInfo](https://cloud.tencent.com/document/api/1342/138724)
 
 ## 读写对象存储数据
 
