@@ -67,12 +67,10 @@ SET tencentcloud_use_internal_endpoint = true;
 
 - `tencentcloud_identity()` calls STS `GetCallerIdentity` and returns `account_id`, `user_id`, `principal_id`, `arn`, `type`, and `request_id`.
 - `cos_buckets()` returns the full bucket `name` with its APPID suffix, `region`, and `created_at` (`TIMESTAMPTZ`). Use the name in `cos://<name>/` paths.
-- `tclake_catalogs()` lists TCLake Lakehouse and Volume catalogs in the selected region. It returns `region`, `catalog_id`, `name`, `type`, `comment`, `status`, `created_at`, `updated_at`, and `error`. The status is the numeric service status and timestamps are returned as text. [DescribeCatalogs](https://cloud.tencent.com/document/api/1342/138721), `Type=LAKEHOUSE` / `Type=VOLUME`
-- `tclake_schemas(catalog)` returns `catalog_name`, `schema_name`, `region`, and `error` for visible schemas. [DescribeSchemaNamesPage](https://cloud.tencent.com/document/api/1342/138720)
-- `tclake_tables(catalog[, schema])` lists tables in one schema or across visible schemas. It returns `catalog_name`, `schema_name`, `table_name`, `region`, and `error`. [DescribeCatalogTableNamesPage](https://cloud.tencent.com/document/api/1342/138722)
+- `tclake_catalogs()` lists TCLake Lakehouse and Volume catalogs in the selected region. It returns `region`, `catalog_id`, `name`, `type`, `comment`, `status`, `created_at`, and `updated_at`. The status is the numeric service status and timestamps are returned as text. [DescribeCatalogs](https://cloud.tencent.com/document/api/1342/138721), `Type=LAKEHOUSE` / `Type=VOLUME`
+- `tclake_schemas(catalog)` returns `catalog_name`, `schema_name`, and `region` for visible schemas. [DescribeSchemaNamesPage](https://cloud.tencent.com/document/api/1342/138720)
+- `tclake_tables(catalog[, schema])` lists tables in one schema or across visible schemas. It returns `catalog_name`, `schema_name`, `table_name`, and `region`. [DescribeCatalogTableNamesPage](https://cloud.tencent.com/document/api/1342/138722)
 - `tclake_table_info(catalog, schema, table)` returns one metadata row with the table format, type, comment, `location`, `columns`, and `request_id`. `columns` is a list of structs with `name`, `type`, `type_text`, `comment`, `nullable`, and `is_primary_key`. `metadata_location` and `manifest_location` are populated when the service reports them. It also exposes allowlisted Hive storage properties, identity partition keys and flags for unsupported SerDe/partition options. Arbitrary table properties are not returned. Reading table rows requires a separate scan. [DescribeCatalogTableInfo](https://cloud.tencent.com/document/api/1342/138724)
-
-The three listing functions report service errors in an `error` column. Successful rows have `error IS NULL`; a failed catalog type or schema returns an error row and other independent listings continue. Invalid arguments still raise SQL errors.
 
 ## Read and write object storage data
 

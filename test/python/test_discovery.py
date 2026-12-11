@@ -372,13 +372,11 @@ class DiscoveryTests(unittest.TestCase):
         self.server.mode = "retry_fail"
         for retries in (0, 2):
             self.server.calls.clear()
-            rows = self.run_sql(f"SET tencentcloud_api_max_retries={retries}; SELECT type, error FROM tclake_catalogs();", **env)
-            self.assertEqual(len(rows), 2)
-            self.assertEqual([row[0] for row in rows], ["LAKEHOUSE", "VOLUME"])
-            for _, error in rows:
-                self.assertIn("InternalError", error)
-                self.assertIn("catalog-retry", error)
-            self.assertEqual(len(self.server.calls), 2 * (retries + 1))
+            result = self.execute(f"SET tencentcloud_api_max_retries={retries}; FROM tclake_catalogs();", **env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("InternalError", result.stderr)
+            self.assertIn("catalog-retry", result.stderr)
+            self.assertEqual(len(self.server.calls), retries + 1)
         self.server.calls.clear()
         self.server.mode = "denied"
         result = self.execute("FROM tencentcloud_identity();", **env)
@@ -498,10 +496,10 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn("UnauthorizedOperation", result.stderr)
         self.assertIn("table-denied", result.stderr)
         self.server.mode = "repeat"
-        rows = self.run_sql("SELECT error FROM tclake_tables('catalog', 'sales');", **env)
-        self.assertEqual(len(rows), 1)
-        self.assertIn("repeated name", rows[0][0])
-        self.assertIn("names-ok", rows[0][0])
+        result = self.execute("FROM tclake_tables('catalog', 'sales');", **env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("repeated name", result.stderr)
+        self.assertIn("names-ok", result.stderr)
 
 
 if __name__ == "__main__":
