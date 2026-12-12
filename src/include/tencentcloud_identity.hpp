@@ -5,6 +5,7 @@
 namespace duckdb {
 class ExtensionLoader;
 string ValidateTencentDNSLabel(const string &label, const string &key);
+CreateSecretInput TencentRefreshInput(const KeyValueSecret &secret);
 void RegisterDiscovery(ExtensionLoader &);
 unique_ptr<BaseSecret> CreateTencentSecret(ClientContext &, CreateSecretInput &);
 unique_ptr<BaseSecret> CreateTencentFederationSecret(ClientContext &, CreateSecretInput &);

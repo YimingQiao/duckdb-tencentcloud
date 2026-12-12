@@ -118,7 +118,7 @@ jobs:
           platform=$(duckdb -csv -noheader -c "PRAGMA platform" | tr -d '\r')
           mkdir -p dist
           tar -czf "dist/tencentcloud-duckdb-${{ matrix.duckdb }}-$platform.tar.gz" \
-            LICENSE third_party/tencentcloud-sdk/LICENSE -C build/cli/extension/tencentcloud tencentcloud.duckdb_extension
+            LICENSE -C build/cli/extension/tencentcloud tencentcloud.duckdb_extension
       - uses: actions/upload-artifact@v4
         with:
           name: extension-${{ matrix.duckdb }}-${{ matrix.runner }}

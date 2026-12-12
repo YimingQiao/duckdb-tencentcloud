@@ -54,7 +54,7 @@ Type "ORDER BY name;"
 Enter
 Sleep 1100ms
 
-Type "SELECT name, type FROM tclake_catalogs();"
+Type "SELECT catalog_name, region FROM tclake_catalogs('ap-shanghai');"
 Enter
 Sleep 950ms
 
@@ -74,6 +74,6 @@ Type "SELECT table_format,"
 Enter
 Type "  list_transform(columns, lambda c: c.name) AS column_names, location"
 Enter
-Type "FROM tclake_table_info('tpch', 'sf1', 'nation');"
+Type "FROM tclake_table_metadata('tpch', 'sf1', 'nation');"
 Enter
 Sleep 4800ms

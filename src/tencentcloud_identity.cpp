@@ -10,6 +10,25 @@
 #include <ctime>
 
 namespace duckdb {
+CreateSecretInput TencentRefreshInput(const KeyValueSecret &secret) {
+	auto info = secret.TryGetValue("refresh_info");
+	if (info.IsNull()) {
+		throw InvalidInputException("Tencent Cloud credentials have expired; recreate the secret");
+	}
+	CreateSecretInput input;
+	input.type = secret.GetType();
+	if (secret.GetType() == "s3") input.scope = secret.GetScope();
+	input.persist_type = SecretPersistType::TEMPORARY;
+	input.name = secret.GetName();
+	input.provider = secret.GetProvider();
+	auto &fields = StructValue::GetChildren(info);
+	auto &types = StructType::GetChildTypes(info.type());
+	for (idx_t i = 0; i < fields.size(); i++) {
+		input.options[static_cast<const string &>(types[i].first)] = fields[i];
+	}
+	return input;
+}
+
 namespace {
 constexpr const char *DEFAULT_STORAGE = "tencentcloud_default";
 constexpr const char *DEFAULT_SETTING = "tencentcloud_default_credentials";
@@ -48,19 +67,7 @@ bool DefaultEnabled(ClientContext &context) {
 }
 
 static unique_ptr<BaseSecret> Refresh(ClientContext &context, const KeyValueSecret &secret) {
-	auto info = secret.TryGetValue("refresh_info");
-	if (info.IsNull()) {
-		throw InvalidInputException("Tencent Cloud credentials have expired; recreate the secret");
-	}
-	CreateSecretInput input;
-	input.type = "tencentcloud";
-	input.name = secret.GetName();
-	input.provider = secret.GetProvider();
-	auto &fields = StructValue::GetChildren(info);
-	auto &types = StructType::GetChildTypes(info.type());
-	for (idx_t i = 0; i < fields.size(); i++) {
-		input.options[static_cast<const string &>(types[i].first)] = fields[i];
-	}
+	auto input = TencentRefreshInput(secret);
 	if (secret.GetProvider() == "federation") {
 		return CreateTencentFederationSecret(context, input);
 	}

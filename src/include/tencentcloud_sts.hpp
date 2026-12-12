@@ -1,6 +1,6 @@
 #pragma once
 
-#include "tencentcloud_credentials.hpp"
+#include "tencentcloud_api.hpp"
 
 namespace duckdb {
 
@@ -12,13 +12,7 @@ struct TencentSTSOptions {
 	int32_t duration_seconds = 1800;
 };
 
-// The transport accepts a signed request to the fixed Tencent Cloud STS endpoint.
-// Separating it from signing makes the request and response testable without cloud credentials.
-struct TencentSTSRequest {
-	string body;
-	vector<string> headers;
-};
-
+using TencentSTSRequest = TencentAPIRequest;
 using TencentSTSTransport = std::function<string(const TencentSTSRequest &)>;
 
 void ValidateTencentSTSOptions(const TencentSTSOptions &options);

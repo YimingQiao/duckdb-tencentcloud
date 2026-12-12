@@ -242,8 +242,8 @@ static vector<string> ResolveScopes(const CreateSecretInput &input) {
 // httpfs currently looks up S3-compatible secrets by a fixed list of types.
 // Keep the actual secret as s3 until httpfs supports cos natively.
 static unique_ptr<KeyValueSecret> BuildCompatibleSecret(const CreateSecretInput &input, const char *provider,
-                                                        const string &region, const TencentCredentials &credentials,
-                                                        vector<string> scopes) {
+                                                 const string &region, const TencentCredentials &credentials,
+                                                 vector<string> scopes) {
 	const bool cloud = input.type == "tencentcloud";
 	auto secret = make_uniq<KeyValueSecret>(std::move(scopes), cloud ? "tencentcloud" : "s3",
 	                                       cloud && string(provider) == "tencentcloud" ? "credential_chain" : provider,
