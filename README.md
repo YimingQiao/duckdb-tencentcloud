@@ -202,7 +202,7 @@ SELECT operation, request_id, error_code, duration_ms, success,
 FROM duckdb_logs_parsed('TencentCloudAPI');
 ```
 
-Read-only TCCatalog and STS discovery calls use DuckDB's HTTP transport and honor its proxy and CA settings. Keep HTTP log redaction enabled. Set `tencentcloud_network_calls_via_duckdb = false` to use libcurl. COS listing uses libcurl directly. `tencentcloud_api_max_retries` limits retries for transient API failures (0–5, default 2).
+DuckDB 2.0.0 uses libcurl for discovery. On 2.0.1 and later, read-only TCCatalog and STS discovery calls use DuckDB's HTTP transport and honor its proxy and CA settings. Keep HTTP log redaction enabled. Set `tencentcloud_network_calls_via_duckdb = false` to use libcurl. COS listing uses libcurl directly. `tencentcloud_api_max_retries` limits retries for transient API failures (0–5, default 2).
 
 </details>
 

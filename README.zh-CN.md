@@ -202,7 +202,7 @@ SELECT operation, request_id, error_code, duration_ms, success,
 FROM duckdb_logs_parsed('TencentCloudAPI');
 ```
 
-只读 TCCatalog 和 STS 资源查询默认使用 DuckDB 的 HTTP 通道，遵循代理和 CA 设置。请保持 HTTP 日志脱敏开启。设置 `tencentcloud_network_calls_via_duckdb = false` 可切换到 libcurl。COS 列举操作直接使用 libcurl。`tencentcloud_api_max_retries` 控制临时 API 故障的最大重试次数（0 到 5，默认 2）。
+DuckDB 2.0.0 使用 libcurl 查询资源。自 2.0.1 起，只读 TCCatalog 和 STS 资源查询默认使用 DuckDB 的 HTTP 通道，遵循代理和 CA 设置。请保持 HTTP 日志脱敏开启。设置 `tencentcloud_network_calls_via_duckdb = false` 可切换到 libcurl。COS 列举操作直接使用 libcurl。`tencentcloud_api_max_retries` 控制临时 API 故障的最大重试次数（0 到 5，默认 2）。
 
 </details>
 

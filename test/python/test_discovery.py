@@ -220,7 +220,7 @@ class DiscoveryTests(unittest.TestCase):
         result = self.execute(prefix + sql, **env)
         self.assertEqual(result.returncode, 0, result.stderr)
         # The CLI can emit a terminal reset before the first CSV row.
-        return list(csv.reader(result.stdout.removeprefix("\x1b[00m").splitlines()))
+        return list(csv.reader(result.stdout.replace("\x1b[00m", "").splitlines()))
 
     def test_explicit_selection_and_access(self):
         config = "TYPE tencentcloud, PROVIDER config, KEY_ID 'ephemeral-id', SECRET 'ephemeral-key', REGION 'ap-shanghai'"
@@ -504,6 +504,13 @@ class DiscoveryTests(unittest.TestCase):
             self.skipTest("DuckDB 1.5 uses the native HTTP transport and has no TencentCloudAPI log type")
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key",
                "TENCENTCLOUD_TOKEN": "fixture-token"}
+        if self.run_sql("SELECT version() = 'v2.0.0';") == [["true"]]:
+            rows = self.run_sql("""CALL enable_logging(['HTTP','TencentCloudAPI'], storage='memory');
+                SELECT count(*) FROM tclake_catalogs('ap-shanghai');
+                SELECT count(*) FROM duckdb_logs_parsed('HTTP');
+                SELECT count(*) FROM duckdb_logs_parsed('TencentCloudAPI');""", **env)
+            self.assertEqual(rows[-3:], [["2"], ["0"], ["1"]])
+            return
         self.server.mode = "retry_once"
         rows = self.run_sql(
             """CALL enable_logging(['HTTP','TencentCloudAPI'], storage='memory');

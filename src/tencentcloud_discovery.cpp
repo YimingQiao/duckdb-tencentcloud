@@ -79,7 +79,7 @@ idx_t DiscoveryParallelism(ClientContext &context, const char *setting, idx_t de
 }
 
 void PrepareConcurrentDiscovery(ClientContext &context) {
-#ifdef TENCENTCLOUD_TYPED_KWARGS
+#ifdef TENCENTCLOUD_HTTP_TRANSPORT
 	Value setting;
 	if (!context.TryGetCurrentSetting("tencentcloud_network_calls_via_duckdb", setting) ||
 	    setting.IsNull() || setting.GetValue<bool>()) {
@@ -137,20 +137,7 @@ struct APIAttempt {
 	string body;
 };
 
-#ifdef TENCENTCLOUD_TYPED_KWARGS
-template <class Params>
-auto RequireVerifiedServer(Params &params, int) -> decltype(params.RequireServerCertificateVerification()) {
-	params.RequireServerCertificateVerification();
-}
-
-// DuckDB 2.0.0 predates the helper. Invalidate the reuse domain captured before forcing verification.
-template <class Params>
-void RequireVerifiedServer(Params &params, ...) {
-	params.override_verify_ssl = true;
-	params.verify_ssl = true;
-	params.SetTransportReuseDomain(0);
-}
-
+#ifdef TENCENTCLOUD_HTTP_TRANSPORT
 APIAttempt DuckDBRequest(ClientContext &context, const DiscoveryClient &client, const TencentAPIRequest &signed_request) {
 	ExtensionHelper::AutoLoadExtension(context, "httpfs");
 	HTTPHeaders headers(DatabaseInstance::GetDatabase(context));
@@ -162,7 +149,7 @@ APIAttempt DuckDBRequest(ClientContext &context, const DiscoveryClient &client, 
 	auto url = "https://" + client.endpoint + "/";
 	auto session = DBConfig::GetConfig(context).GetHTTPTransportManager().CreateSession(context, url);
 	auto &params = session.Parameters();
-	RequireVerifiedServer(params, 0);
+	params.RequireServerCertificateVerification();
 	params.follow_location = false; // Never forward signed credentials to another host.
 	params.extra_headers.clear(); // Preserve the signed header set.
 	params.retries = 0; // The read-only API layer owns retry policy/diagnostics.
@@ -180,7 +167,7 @@ APIAttempt DuckDBRequest(ClientContext &context, const DiscoveryClient &client, 
 APIAttempt RequestOnce(ClientContext &context, DiscoveryClient &client, const char *action, const string &payload) {
 	auto request = SignTencentRequest(client.credentials, client.region, client.endpoint, client.service,
 	                                  client.version, action, payload, std::time(nullptr));
-#ifdef TENCENTCLOUD_TYPED_KWARGS
+#ifdef TENCENTCLOUD_HTTP_TRANSPORT
 	Value via_duckdb;
 	if (!context.TryGetCurrentSetting("tencentcloud_network_calls_via_duckdb", via_duckdb) ||
 	    via_duckdb.IsNull() || via_duckdb.GetValue<bool>()) {
@@ -884,10 +871,12 @@ void RegisterQualified(ExtensionLoader &loader, const char *name, std::initializ
 } // namespace
 
 void RegisterDiscovery(ExtensionLoader &loader) {
-#ifdef TENCENTCLOUD_TYPED_KWARGS
+#ifdef TENCENTCLOUD_HTTP_TRANSPORT
 	DBConfig::GetConfig(loader.GetDatabaseInstance()).AddExtensionOption(
 	    "tencentcloud_network_calls_via_duckdb", "Route read-only TCLake/STS discovery through DuckDB HTTP transport",
 	    LogicalType::BOOLEAN, Value::BOOLEAN(true));
+#endif
+#ifdef TENCENTCLOUD_TYPED_KWARGS
 	loader.GetDatabaseInstance().GetLogManager().RegisterLogType(
 	    make_uniq<LogType>("TencentCloudAPI", LogLevel::LOG_INFO, TencentAPIType()));
 #endif
