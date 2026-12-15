@@ -138,6 +138,19 @@ struct APIAttempt {
 };
 
 #ifdef TENCENTCLOUD_TYPED_KWARGS
+template <class Params>
+auto RequireVerifiedServer(Params &params, int) -> decltype(params.RequireServerCertificateVerification()) {
+	params.RequireServerCertificateVerification();
+}
+
+// DuckDB 2.0.0 predates the helper. Invalidate the reuse domain captured before forcing verification.
+template <class Params>
+void RequireVerifiedServer(Params &params, ...) {
+	params.override_verify_ssl = true;
+	params.verify_ssl = true;
+	params.SetTransportReuseDomain(0);
+}
+
 APIAttempt DuckDBRequest(ClientContext &context, const DiscoveryClient &client, const TencentAPIRequest &signed_request) {
 	ExtensionHelper::AutoLoadExtension(context, "httpfs");
 	HTTPHeaders headers(DatabaseInstance::GetDatabase(context));
@@ -149,7 +162,7 @@ APIAttempt DuckDBRequest(ClientContext &context, const DiscoveryClient &client, 
 	auto url = "https://" + client.endpoint + "/";
 	auto session = DBConfig::GetConfig(context).GetHTTPTransportManager().CreateSession(context, url);
 	auto &params = session.Parameters();
-	params.RequireServerCertificateVerification();
+	RequireVerifiedServer(params, 0);
 	params.follow_location = false; // Never forward signed credentials to another host.
 	params.extra_headers.clear(); // Preserve the signed header set.
 	params.retries = 0; // The read-only API layer owns retry policy/diagnostics.

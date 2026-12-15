@@ -219,7 +219,8 @@ class DiscoveryTests(unittest.TestCase):
     def run_sql(self, sql, prefix="", **env):
         result = self.execute(prefix + sql, **env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        return list(csv.reader(result.stdout.splitlines()))
+        # The CLI can emit a terminal reset before the first CSV row.
+        return list(csv.reader(result.stdout.removeprefix("\x1b[00m").splitlines()))
 
     def test_explicit_selection_and_access(self):
         config = "TYPE tencentcloud, PROVIDER config, KEY_ID 'ephemeral-id', SECRET 'ephemeral-key', REGION 'ap-shanghai'"
