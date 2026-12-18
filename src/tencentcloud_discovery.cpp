@@ -16,9 +16,11 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/string_util.hpp"
+#include <atomic>
 #include <cstdlib>
 #include <ctime>
 #include <chrono>
+#include <exception>
 #include <thread>
 #include <future>
 #ifdef TENCENTCLOUD_TYPED_KWARGS
@@ -88,23 +90,40 @@ void PrepareConcurrentDiscovery(ClientContext &context) {
 #endif
 }
 
-// Fetch with bounded concurrency, preserving input order and joining all
-// workers before propagating an error. The caller owns the client context.
+// Each worker takes the next index as soon as its request finishes. All
+// workers join before we return rows or propagate the first error in input order.
 template <class T, class Fetch>
 vector<T> FetchConcurrent(idx_t count, idx_t concurrency, Fetch fetch) {
-	vector<T> results;
-	for (idx_t start = 0; start < count;) {
-		auto work = MinValue<idx_t>(concurrency, count - start);
-		if (work == 1) {
-			results.push_back(fetch(start++));
-			continue;
+	vector<T> results(count);
+	const auto workers = MinValue<idx_t>(count, concurrency);
+	if (workers <= 1) {
+		for (idx_t i = 0; i < count; ++i) results[i] = fetch(i);
+		return results;
+	}
+	std::atomic<idx_t> next {0};
+	vector<std::exception_ptr> errors(count);
+	auto run = [&] {
+		while (true) {
+			auto i = next.fetch_add(1);
+			if (i >= count) return;
+			try {
+				results[i] = fetch(i);
+			} catch (...) {
+				next.store(count); // Stop issuing work, but let in-flight calls finish.
+				errors[i] = std::current_exception();
+				return;
+			}
 		}
-		vector<std::future<T>> futures;
-		for (idx_t i = 0; i < work; ++i) {
-			futures.push_back(std::async(std::launch::async, fetch, start + i));
-		}
-		for (auto &future : futures) results.push_back(future.get());
-		start += work;
+	};
+	vector<std::future<void>> futures;
+	futures.reserve(workers - 1);
+	for (idx_t i = 1; i < workers; ++i) {
+		futures.push_back(std::async(std::launch::async, run));
+	}
+	run();
+	for (auto &future : futures) future.get();
+	for (auto &error : errors) {
+		if (error) std::rethrow_exception(error);
 	}
 	return results;
 }

@@ -109,6 +109,8 @@ class Service(BaseHTTPRequestHandler):
             else:
                 if self.server.mode == "batch_tables":
                     self.server.barrier.wait(timeout=5)
+                elif self.server.mode == "refill_tables":
+                    self.server.visit_table(payload["TableName"])
                 lance = payload["TableName"] == "lance"
                 columns = [{"Name": "id", "Type": "integer", "TypeText": "int", "Comment": "",
                             "Nullable": False, "IsPrimaryKey": True}] if not lance else []
@@ -560,6 +562,46 @@ class DiscoveryTests(unittest.TestCase):
         for arg in ("NULL", "['orders','orders']", "['orders',NULL]"):
             result = self.execute(f"FROM tclake_table_metadata('catalog','sales',{arg});", **env)
             self.assertNotEqual(result.returncode, 0)
+
+    def test_table_batch_refills_free_slots_in_input_order(self):
+        # Hold the first request until the last one starts. With two slots,
+        # the other slot must process all remaining tables without a batch barrier.
+        first_pair = threading.Barrier(2)
+        last_started = threading.Event()
+        stalled = threading.Event()
+        lock = threading.Lock()
+        active = peak = 0
+
+        def visit(name):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                if name in ("slow", "fast"):
+                    first_pair.wait(timeout=5)
+                if name == "slow" and not last_started.wait(timeout=5):
+                    stalled.set()
+                if name == "last":
+                    last_started.set()
+            finally:
+                with lock:
+                    active -= 1
+
+        self.server.mode = "refill_tables"
+        self.server.visit_table = visit
+        rows = self.run_sql(
+            """SET tencentcloud_table_info_parallelism=2;
+               SET tencentcloud_api_max_retries=0;
+               SELECT table_name FROM tclake_table_metadata('catalog','sales',['slow','fast','next','last']);""",
+            TENCENTCLOUD_SECRET_ID="fixture-id", TENCENTCLOUD_SECRET_KEY="fixture-key",
+            TENCENTCLOUD_TOKEN="fixture-token")
+        self.assertFalse(stalled.is_set())
+        self.assertEqual(peak, 2)
+        names = ["slow", "fast", "next", "last"]
+        self.assertEqual(rows, [[name] for name in names])
+        self.assertCountEqual([(a, p["TableName"], t) for a, p, t in self.server.calls],
+                              [("DescribeTableInfo", name, "fixture-token") for name in names])
 
     def test_catalog_navigation_validation_and_errors(self):
         env = {"TENCENTCLOUD_SECRET_ID": "fixture-id", "TENCENTCLOUD_SECRET_KEY": "fixture-key"}
