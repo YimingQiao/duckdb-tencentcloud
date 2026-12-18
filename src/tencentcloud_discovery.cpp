@@ -72,11 +72,15 @@ DiscoveryClient MakeClient(const char *service, const char *version, const Tence
 	return {service, version, endpoint, identity.region, identity.credentials};
 }
 
-idx_t DiscoveryParallelism(ClientContext &context, const char *setting, idx_t default_value) {
+constexpr idx_t TABLE_INFO_PARALLELISM = 16;
+
+idx_t DiscoveryParallelism(ClientContext &context, const char *setting) {
 	Value value;
-	auto parallelism = default_value;
+	auto parallelism = TABLE_INFO_PARALLELISM;
 	if (context.TryGetCurrentSetting(setting, value) && !value.IsNull()) parallelism = value.GetValue<uint64_t>();
-	if (parallelism < 1 || parallelism > 8) throw InvalidInputException("%s must be between 1 and 8", setting);
+	if (parallelism < 1 || parallelism > TABLE_INFO_PARALLELISM) {
+		throw InvalidInputException("%s must be between 1 and %d", setting, TABLE_INFO_PARALLELISM);
+	}
 	return parallelism;
 }
 
@@ -653,7 +657,7 @@ vector<vector<Value>> TableMetadata(ClientContext &context, const DiscoveryClien
 	}
 	if (missing.empty()) return rows;
 	if (missing.size() > 1) PrepareConcurrentDiscovery(context);
-	auto concurrency = DiscoveryParallelism(context, "tencentcloud_table_info_parallelism", 4);
+	auto concurrency = DiscoveryParallelism(context, "tencentcloud_table_info_parallelism");
 	auto fetched = FetchConcurrent<vector<Value>>(missing.size(), concurrency, [&](idx_t index) {
 		auto worker = client;
 		return GetTableInfo(context, worker, data.catalog, data.schema, names[missing[index]], client.region);
@@ -906,8 +910,8 @@ void RegisterDiscovery(ExtensionLoader &loader) {
 	    API_RETRIES_SETTING, "Maximum retries for transient read-only Tencent Cloud API errors (0-5)",
 	    LogicalType::UBIGINT, Value::UBIGINT(2));
 	DBConfig::GetConfig(loader.GetDatabaseInstance()).AddExtensionOption(
-	    "tencentcloud_table_info_parallelism", "Maximum concurrent table metadata requests (1-8)",
-	    LogicalType::UBIGINT, Value::UBIGINT(4));
+	    "tencentcloud_table_info_parallelism", "Maximum concurrent table metadata requests (1-16)",
+	    LogicalType::UBIGINT, Value::UBIGINT(TABLE_INFO_PARALLELISM));
 	RegisterQualified<Discovery::SCHEMA_RESPONSE>(loader, "tclake_get_schema_response", {"catalog", "schema"});
 	loader.RegisterFunction(DiscoveryFunction<Discovery::IDENTITY>("tencentcloud_identity"));
 	loader.RegisterFunction(DiscoveryFunction<Discovery::BUCKETS>("cos_buckets"));

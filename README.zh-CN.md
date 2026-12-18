@@ -120,7 +120,7 @@ FROM tclake_table_metadata('demo.sales', ['orders', 'customers']);
 
 也可以分开传参，例如 `tclake_table_metadata('demo', 'sales', 'orders')`。如果名称本身含点，请用双引号包住这一段，例如 `'demo.sales."orders.2026"'`。
 
-省略 Schema 可以列出整个 Catalog 的表。向 `tclake_table_metadata()` 传入单个名称或名称列表，即可查看存储路径、列定义、创建人、最后修改人和时间。通过 `properties['metadata_location']` 查看 Iceberg 元数据路径，通过 `properties['lance.manifest-location']` 查看 Lance 清单路径。批量查询最多接受 100 个不重复的表名。`tencentcloud_table_info_parallelism` 可设为 1 到 8，默认并发数为 4。
+省略 Schema 可以列出整个 Catalog 的表。向 `tclake_table_metadata()` 传入单个名称或名称列表，即可查看存储路径、列定义、创建人、最后修改人和时间。通过 `properties['metadata_location']` 查看 Iceberg 元数据路径，通过 `properties['lance.manifest-location']` 查看 Lance 清单路径。批量查询最多接受 100 个不重复的表名。`tencentcloud_table_info_parallelism` 可设为 1 到 16，默认并发数为 16。
 
 `tclake_catalogs()` 默认查询[文档列出的 13 个地域](https://cloud.tencent.com/document/api/1784/115901)。单地域查询失败会直接报错。跨地域查询会为每个失败的地域保留一行，`error` 给出原因，`catalog_name` 为 NULL。没有 Catalog 的地域不返回行。
 

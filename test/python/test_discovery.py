@@ -185,7 +185,10 @@ class DiscoveryTests(unittest.TestCase):
                         "-subj", f"/CN={HOSTS[0]}", "-addext",
                         "subjectAltName=" + ",".join(f"DNS:{host}" for host in HOSTS),
                         "-keyout", str(key), "-out", str(cert)], capture_output=True, check=True)
-        server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), HTTPSProxy)
+        class FixtureServer(socketserver.ThreadingTCPServer):
+            request_queue_size = 32
+
+        server = FixtureServer(("127.0.0.1", 0), HTTPSProxy)
         cls.server = server
         server.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server.tls.load_cert_chain(cert, key)
@@ -562,6 +565,24 @@ class DiscoveryTests(unittest.TestCase):
         for arg in ("NULL", "['orders','orders']", "['orders',NULL]"):
             result = self.execute(f"FROM tclake_table_metadata('catalog','sales',{arg});", **env)
             self.assertNotEqual(result.returncode, 0)
+
+    def test_table_batch_default_sixteen_workers(self):
+        # All sixteen requests must reach the TLS fixture before any returns.
+        names = [f"t{i}" for i in range(16)]
+        barrier = threading.Barrier(len(names), timeout=8)
+        self.server.mode = "refill_tables"
+        self.server.visit_table = lambda _: barrier.wait()
+        env = dict(TENCENTCLOUD_SECRET_ID="fixture-id", TENCENTCLOUD_SECRET_KEY="fixture-key",
+                   TENCENTCLOUD_TOKEN="fixture-token")
+        sql = f"SELECT table_name FROM tclake_table_metadata('catalog','sales',{names});"
+        rows = self.run_sql("SET tencentcloud_api_max_retries=0; " + sql, **env)
+        self.assertEqual(rows, [[name] for name in names])
+        self.assertEqual(len(self.server.calls), 16)
+        for invalid in (0, 17):
+            result = self.execute(f"SET tencentcloud_table_info_parallelism={invalid}; " + sql, **env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("between 1 and 16", result.stderr)
+        self.assertEqual(len(self.server.calls), 16)
 
     def test_table_batch_refills_free_slots_in_input_order(self):
         # Hold the first request until the last one starts. With two slots,

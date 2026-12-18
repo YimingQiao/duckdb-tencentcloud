@@ -120,7 +120,7 @@ FROM tclake_table_metadata('demo.sales', ['orders', 'customers']);
 
 Use a qualified name or pass each component separately, as in `tclake_table_metadata('demo', 'sales', 'orders')`. Double-quote names containing dots inside a qualified name, for example `'demo.sales."orders.2026"'`.
 
-Omit the schema to list tables across the catalog. Pass a name or a list of names to `tclake_table_metadata()`. Each row includes the storage location, column definitions, creator, last editor, and timestamps. Use `properties['metadata_location']` for Iceberg or `properties['lance.manifest-location']` for Lance. A batch accepts up to 100 unique table names. Set `tencentcloud_table_info_parallelism` to 1–8 workers (default 4).
+Omit the schema to list tables across the catalog. Pass a name or a list of names to `tclake_table_metadata()`. Each row includes the storage location, column definitions, creator, last editor, and timestamps. Use `properties['metadata_location']` for Iceberg or `properties['lance.manifest-location']` for Lance. A batch accepts up to 100 unique table names. Set `tencentcloud_table_info_parallelism` to 1–16 workers (default 16).
 
 `tclake_catalogs()` checks all 13 [documented regions](https://cloud.tencent.com/document/api/1784/115901). A single-region query raises service errors. Multi-region queries return a row with `error` and a NULL `catalog_name` for each failed region. Empty regions return no rows.
 
