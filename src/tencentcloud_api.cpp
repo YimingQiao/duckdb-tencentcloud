@@ -106,7 +106,7 @@ static size_t AppendResponse(char *data, size_t size, size_t count, void *user_d
 }
 
 TencentAPIResponse SendTencentRequest(const string &host, const TencentAPIRequest &request, size_t limit) {
-	std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
+	auto curl = AcquireTencentCurl();
 	if (!curl) {
 		throw IOException("Failed to initialize Tencent Cloud HTTPS client");
 	}

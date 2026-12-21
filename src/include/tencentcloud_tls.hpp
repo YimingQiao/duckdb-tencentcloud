@@ -2,6 +2,8 @@
 
 #include <curl/curl.h>
 #include <cstdlib>
+#include <memory>
+#include <mutex>
 #if defined(__linux__)
 #include <sys/stat.h>
 #include <initializer_list>
@@ -15,6 +17,55 @@ inline bool IsTencentCABundle(const char *path) {
 	return path && stat(path, &info) == 0 && S_ISREG(info.st_mode);
 }
 #endif
+
+// Retain a bounded number of idle transports, never a request or its
+// authentication headers. Each borrower has exclusive access to one handle.
+class TencentCurlPool {
+	std::mutex mutex;
+	CURL *idle[16] {};
+	size_t count = 0;
+
+public:
+	~TencentCurlPool() {
+		while (count) {
+			curl_easy_cleanup(idle[--count]);
+		}
+	}
+	static TencentCurlPool &Instance() {
+		static TencentCurlPool pool;
+		return pool;
+	}
+	CURL *Take() {
+		{
+			std::lock_guard<std::mutex> guard(mutex);
+			if (count) {
+				return idle[--count];
+			}
+		}
+		return curl_easy_init();
+	}
+	static void Return(CURL *handle) {
+		curl_easy_reset(handle);
+		auto &pool = Instance();
+		{
+			std::lock_guard<std::mutex> guard(pool.mutex);
+			if (pool.count < sizeof(pool.idle) / sizeof(pool.idle[0])) {
+				pool.idle[pool.count++] = handle;
+				return;
+			}
+		}
+		curl_easy_cleanup(handle);
+	}
+};
+
+using TencentCurl = std::unique_ptr<CURL, void (*)(CURL *)>;
+
+inline TencentCurl AcquireTencentCurl() {
+	if (std::getenv("SSL_CERT_FILE")) {
+		return TencentCurl(curl_easy_init(), curl_easy_cleanup);
+	}
+	return TencentCurl(TencentCurlPool::Instance().Take(), TencentCurlPool::Return);
+}
 
 // Static libcurl builds may have a trust-bundle path from the build image.
 // Preserve native trust stores and existing defaults; on Linux fall back to

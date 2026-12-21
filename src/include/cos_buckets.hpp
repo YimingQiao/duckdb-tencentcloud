@@ -3,7 +3,7 @@
 #include "tencentcloud_identity.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/types/value.hpp"
-#include <curl/curl.h>
+#include "tencentcloud_tls.hpp"
 #include <map>
 
 namespace duckdb {
@@ -24,7 +24,7 @@ private:
 		uint64_t bytes = 0;
 	};
 	std::map<string, Usage> totals;
-	std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl;
+	TencentCurl curl;
 	string bucket;
 	bool recursive;
 	bool usage;

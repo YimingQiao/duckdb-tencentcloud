@@ -215,7 +215,7 @@ static string ExchangeProjectedToken(const string &region, const string &provide
 	}
 	yyjson_mut_doc_set_root(doc.get(), obj);
 	std::unique_ptr<char, decltype(&std::free)> payload(yyjson_mut_write(doc.get(), 0, nullptr), std::free);
-	std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
+	auto curl = AcquireTencentCurl();
 	std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(nullptr, curl_slist_free_all);
 	auto add_header = [&](const string &value) {
 		auto next = curl_slist_append(headers.get(), value.c_str());

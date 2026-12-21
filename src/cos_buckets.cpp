@@ -204,8 +204,8 @@ string ReadPage(const COSResponse &response, vector<vector<Value>> &rows) {
 	return NextMarker(root, response);
 }
 
-std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> COSClient() {
-	std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
+TencentCurl COSClient() {
+	auto curl = AcquireTencentCurl();
 	if (!curl) {
 		throw IOException("Could not initialize COS client");
 	}
